@@ -1,0 +1,154 @@
+// Direct USB link to a Betaflight flight controller (Web Serial).
+// Reads only: MSP v2 (blackbox config, dataflash summary and content), then CLI "diff all", then "exit"
+// (leaves the CLI and reboots the board, like Betaflight Configurator; nothing is saved or changed).
+const USB = (() => {
+  const MSP = { API_VERSION: 1, FC_VARIANT: 2, DATAFLASH_SUMMARY: 70, DATAFLASH_READ: 71, SDCARD_SUMMARY: 79, BLACKBOX_CONFIG: 80 };
+  const present = () => typeof navigator !== 'undefined' && !!navigator.serial;
+  // Allowed in this page? (an embedding frame can block it with a permissions policy)
+  function allowed() {
+    if (!present()) return false;
+    try { const fp = document.permissionsPolicy || document.featurePolicy; if (fp && fp.allowsFeature && !fp.allowsFeature('serial')) return false; } catch { }
+    return true;
+  }
+  function crc8(bytes, from, to) {
+    let c = 0;
+    for (let i = from; i < to; i++) { c ^= bytes[i]; for (let k = 0; k < 8; k++) c = (c & 0x80) ? ((c << 1) ^ 0xD5) & 0xFF : (c << 1) & 0xFF; }
+    return c;
+  }
+  function mspFrame(cmd, payload = []) {
+    const n = payload.length, b = new Uint8Array(9 + n);
+    b.set([36, 88, 60, 0, cmd & 255, cmd >> 8, n & 255, n >> 8]); b.set(payload, 8);
+    b[8 + n] = crc8(b, 3, 8 + n); return b;
+  }
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+  class Link {
+    constructor(port) { this.port = port; this.buf = new Uint8Array(0); this.waiters = []; this.closed = false; }
+    async open() {
+      await this.port.open({ baudRate: 115200, bufferSize: 1 << 16 });
+      this.writer = this.port.writable.getWriter();
+      this.reader = this.port.readable.getReader();
+      this.loop = (async () => {
+        try { for (;;) { const { value, done } = await this.reader.read(); if (done) break; if (value && value.length) this.push(value); } }
+        catch { } finally { this.closed = true; this.wake(); }
+      })();
+    }
+    push(v) { const n = new Uint8Array(this.buf.length + v.length); n.set(this.buf); n.set(v, this.buf.length); this.buf = n; this.wake(); }
+    wake() { const w = this.waiters; this.waiters = []; w.forEach(f => f()); }
+    waitData(ms) { return new Promise(res => { const t = setTimeout(res, ms); this.waiters.push(() => { clearTimeout(t); res(); }); }); }
+    take(n) { const out = this.buf.slice(0, n); this.buf = this.buf.slice(n); return out; }
+    async write(bytes) { await this.writer.write(typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes); }
+    // Send an MSP v2 request and wait for its answer (payload)
+    async msp(cmd, payload = [], timeout = 1500) {
+      this.buf = new Uint8Array(0);
+      await this.write(mspFrame(cmd, payload));
+      const end = Date.now() + timeout;
+      for (;;) {
+        const b = this.buf;
+        let i = 0; while (i + 2 < b.length && !(b[i] === 36 && b[i + 1] === 88 && (b[i + 2] === 62 || b[i + 2] === 33))) i++;
+        if (i > 0) { this.take(i); continue; }
+        if (b.length >= 8) {
+          const c = b[4] | (b[5] << 8), n = b[6] | (b[7] << 8);
+          if (b.length >= 9 + n) {
+            const f = this.take(9 + n);
+            if (crc8(f, 3, 8 + n) !== f[8 + n]) throw Object.assign(new Error('MSP checksum'), { code: 'crc' });
+            if (c !== cmd) continue;
+            if (f[2] === 33) throw Object.assign(new Error('MSP refusé (' + cmd + ')'), { code: 'unsupported' });
+            return f.slice(8, 8 + n);
+          }
+        }
+        if (this.closed) throw Object.assign(new Error('port fermé'), { code: 'closed' });
+        const left = end - Date.now(); if (left <= 0) throw Object.assign(new Error('pas de réponse MSP'), { code: 'timeout' });
+        await this.waitData(left);
+      }
+    }
+    // Read text until the predicate holds on the accumulated text, or quiet/timeout
+    async readText(until, timeout, quiet = 350) {
+      const end = Date.now() + timeout; let txt = '';
+      for (;;) {
+        if (this.buf.length) txt += new TextDecoder('latin1').decode(this.take(this.buf.length));
+        if (until(txt)) { // the prompt can also look like a comment line cut mid-transfer: wait for silence
+          await this.waitData(quiet);
+          if (!this.buf.length) return txt;
+          continue;
+        }
+        if (this.closed) return txt;
+        const left = end - Date.now(); if (left <= 0) return txt;
+        await this.waitData(Math.min(left, 500));
+      }
+    }
+    async close() {
+      try { await this.reader.cancel(); } catch { }
+      try { this.reader.releaseLock(); } catch { }
+      try { this.writer.releaseLock(); } catch { }
+      try { await this.loop; } catch { }
+      try { await this.port.close(); } catch { }
+    }
+  }
+  const u32 = (d, o) => (d[o] | (d[o + 1] << 8) | (d[o + 2] << 16) | (d[o + 3] << 24)) >>> 0;
+
+  // Everything Tune ta chèvre needs from the board. progress(text, fraction); signal.aborted stops the flash download.
+  async function readBoard(port, { progress = () => { }, signal = {} } = {}) {
+    const L = new Link(port); const res = { cli: null, log: null, logNote: null, fw: null };
+    await L.open();
+    try {
+      // The board may still be booting: retry the first request for a few seconds
+      let api = null;
+      for (let t = 0; t < 8 && !api; t++) { try { api = await L.msp(MSP.API_VERSION, [], 700); } catch (e) { if (e.code === 'closed') throw e; await sleep(300); } }
+      if (!api) throw Object.assign(new Error('le contrôleur de vol ne répond pas'), { code: 'noreply' });
+      try { const v = await L.msp(MSP.FC_VARIANT); res.fw = new TextDecoder().decode(v.slice(0, 4)); } catch { }
+      if (res.fw && res.fw !== 'BTFL') res.logNote = `firmware ${res.fw}, pas Betaflight`;
+      // Where does the blackbox go?
+      let device = null;
+      try { const bc = await L.msp(MSP.BLACKBOX_CONFIG); if (bc[0]) device = bc[1]; } catch { }
+      if (device === 1 || device == null) {
+        let sum = null; try { sum = await L.msp(MSP.DATAFLASH_SUMMARY); } catch { }
+        if (sum && (sum[0] & 2)) {
+          const used = u32(sum, 9), total = u32(sum, 5);
+          if (!(sum[0] & 1)) res.logNote = 'la mémoire flash n\'est pas prête (effacement en cours ?)';
+          else if (!used) res.logNote = 'la mémoire Blackbox du drone est vide';
+          else {
+            const out = new Uint8Array(used); let addr = 0, t0 = Date.now(), fails = 0;
+            while (addr < used) {
+              if (signal.aborted) { res.logNote = 'téléchargement du log arrêté'; break; }
+              const want = Math.min(4096, used - addr);
+              let d;
+              try { d = await L.msp(MSP.DATAFLASH_READ, [addr & 255, (addr >> 8) & 255, (addr >> 16) & 255, addr >>> 24, want & 255, want >> 8, 0], 2000); }
+              catch (e) { if (e.code === 'closed' || ++fails > 5) throw e; continue; }
+              if (u32(d, 0) !== addr) { if (++fails > 5) throw new Error('adresse flash inattendue'); continue; }
+              const n = d[4] | (d[5] << 8), comp = d[6];
+              if (comp) throw new Error('données compressées non prises en charge');
+              if (!n) break;
+              out.set(d.subarray(7, 7 + Math.min(n, used - addr)), addr); addr += n; fails = 0;
+              const s = (Date.now() - t0) / 1000, rate = addr / Math.max(s, 0.1);
+              progress(`Téléchargement du log : ${(addr / 1048576).toFixed(1).replace('.', ',')} / ${(used / 1048576).toFixed(1).replace('.', ',')} Mo${s > 2 ? `, environ ${Math.ceil((used - addr) / rate)} s` : ''}`, addr / used);
+            }
+            if (addr > 0) res.log = { bytes: out.subarray(0, addr), total, used, partial: addr < used };
+          }
+        } else if (device === 1) res.logNote = 'pas de mémoire flash Blackbox détectée';
+      }
+      if (device === 2) {
+        let ok = false; try { const sd = await L.msp(MSP.SDCARD_SUMMARY); ok = !!(sd[0] & 1); } catch { }
+        res.logNote = ok ? 'les logs sont sur la carte SD' : 'Blackbox réglé sur carte SD';
+        res.sd = true;
+      } else if (device === 3) res.logNote = 'le Blackbox est enregistré sur un port série (OpenLager / OpenLog)';
+      else if (device === 0) res.logNote = 'le Blackbox est désactivé sur ce drone';
+      // CLI: enter, diff all, exit (reboots without saving)
+      progress('Lecture de la configuration (diff all)…', null);
+      L.buf = new Uint8Array(0);
+      await L.write('#');
+      const hello = await L.readText(t => /\n# ?$/.test(t) || /CLI/i.test(t) && /# ?$/.test(t), 3000);
+      if (!/# ?$/.test(hello.trimEnd() + ' ') && !/CLI/i.test(hello)) throw Object.assign(new Error('le CLI ne répond pas'), { code: 'cli' });
+      await sleep(100); L.buf = new Uint8Array(0);
+      await L.write('diff all\r\n');
+      let txt = await L.readText(t => /\r?\n# ?$/.test(t) && t.length > 40, 20000);
+      txt = txt.replace(/\r/g, '').replace(/^diff all\n/, '').replace(/\n# ?$/, '\n');
+      res.cli = txt;
+      await L.write('exit\r\n');
+      await sleep(150);
+    } finally { await L.close(); }
+    return res;
+  }
+  return { present, allowed, readBoard, mspFrame, crc8 };
+})();
+if (typeof module !== 'undefined') module.exports = USB;

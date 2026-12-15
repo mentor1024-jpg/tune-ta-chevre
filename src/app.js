@@ -182,24 +182,24 @@ function usbInit() {
     const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     if (location.protocol === 'http:') usbSay('Connexion USB indisponible sur une adresse non sécurisée.', `Ouvrez la page en https : https://${location.host}${location.pathname}`);
     else if (ios) usbSay('Connexion USB impossible sur iPad et iPhone.', 'Apple ne laisse aucun navigateur accéder à l\'USB. Déposez plutôt le log et le CLI exportés depuis Betaflight, ou utilisez une tablette Android avec Chrome, ou un ordinateur.');
-    else if (touchOnly) usbSay('Connexion USB indisponible dans ce navigateur.', 'Sur tablette ou téléphone Android, utilisez Chrome à jour (version 148 ou plus récente) et un câble OTG.');
+    else if (touchOnly) usbSay('Connexion USB indisponible dans ce navigateur.', 'Sur tablette ou téléphone Android, ouvrez la page dans Chrome (pas Samsung Internet ni Firefox) et branchez le drone avec un câble OTG.');
     else usbSay('Connexion USB indisponible dans ce navigateur.', 'Elle fonctionne dans Chrome ou Edge sur ordinateur (Windows, macOS, Linux, ChromeOS) et dans Chrome sur Android.');
     return;
   }
   if (!USB.allowed()) { usbBtn.disabled = true; usbSay('Connexion USB bloquée dans cette vue.', 'Le navigateur interdit l\'accès USB aux pages intégrées. Ouvrez le fichier TuneTaChevre.html dans Chrome ou Edge pour connecter le drone ; le dépôt de fichiers reste disponible ici.'); return; }
   usbSay(...USB_IDLE);
-  navigator.serial.addEventListener('connect', e => {
+  USB.api().addEventListener('connect', e => {
     if (usbBusy || Date.now() < usbQuietUntil) return;
     usbSay('Drone détecté.', 'Attente de la fin du démarrage…');
     setTimeout(() => usbImport(e.target), 1500);
   });
-  navigator.serial.addEventListener('disconnect', () => { if (!usbBusy && Date.now() >= usbQuietUntil) usbSay(...USB_IDLE); });
-  navigator.serial.getPorts().then(ps => { if (ps.length) usbSay('Drone déjà autorisé.', 'Branchez-le : sa configuration et son log arrivent tout seuls.'); }).catch(() => { });
+  USB.api().addEventListener('disconnect', () => { if (!usbBusy && Date.now() >= usbQuietUntil) usbSay(...USB_IDLE); });
+  USB.api().getPorts().then(ps => { if (ps.length) usbSay('Drone déjà autorisé.', 'Branchez-le : sa configuration et son log arrivent tout seuls.'); }).catch(() => { });
 }
 usbBtn.addEventListener('click', async () => {
   if (usbBusy) return;
   let port;
-  try { port = await navigator.serial.requestPort(); }
+  try { port = await USB.api().requestPort(); }
   catch (e) {
     if (e.name === 'NotFoundError') return; // chooser closed
     if (e.name === 'SecurityError') { usbBtn.disabled = true; usbSay('Connexion USB bloquée dans cette vue.', 'Ouvrez le fichier TuneTaChevre.html dans Chrome ou Edge pour connecter le drone.', true); return; }

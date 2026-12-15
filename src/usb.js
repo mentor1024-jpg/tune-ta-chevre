@@ -3,13 +3,68 @@
 // (leaves the CLI and reboots the board, like Betaflight Configurator; nothing is saved or changed).
 const USB = (() => {
   const MSP = { API_VERSION: 1, FC_VARIANT: 2, DATAFLASH_SUMMARY: 70, DATAFLASH_READ: 71, SDCARD_SUMMARY: 79, BLACKBOX_CONFIG: 80 };
-  const present = () => typeof navigator !== 'undefined' && !!navigator.serial;
+  // Web Serial on computers. On Android, Web Serial only lists wired ports from Android 17 on, so there
+  // the flight controller's USB serial (CDC-ACM: STM32 / AT32 virtual COM port) is driven over WebUSB instead.
+  const nav = typeof navigator !== 'undefined' ? navigator : {};
+  const android = /Android/i.test(nav.userAgent || '');
+  const viaUsb = () => !!nav.usb && (android || !nav.serial);
+  const present = () => !!nav.serial || !!nav.usb;
+  const feature = () => viaUsb() ? 'usb' : 'serial';
   // Allowed in this page? (an embedding frame can block it with a permissions policy)
   function allowed() {
     if (!present()) return false;
-    try { const fp = document.permissionsPolicy || document.featurePolicy; if (fp && fp.allowsFeature && !fp.allowsFeature('serial')) return false; } catch { }
+    try { const fp = document.permissionsPolicy || document.featurePolicy; if (fp && fp.allowsFeature && !fp.allowsFeature(feature())) return false; } catch { }
     return true;
   }
+  // A WebUSB CDC-ACM device dressed as a Web Serial port (open, readable, writable, close)
+  const FILTERS = [{ classCode: 2 }, { classCode: 10 }, { vendorId: 0x0483 }, { vendorId: 0x2e3c }];
+  const ports = new Map();
+  class UsbPort {
+    constructor(dev) { this.dev = dev; }
+    getInfo() { return { usbVendorId: this.dev.vendorId, usbProductId: this.dev.productId }; }
+    async open({ baudRate = 115200 } = {}) {
+      const d = this.dev;
+      await d.open();
+      if (!d.configuration) await d.selectConfiguration(1);
+      const ifs = d.configuration.interfaces;
+      const data = ifs.find(i => i.alternates.some(a => a.interfaceClass === 10 && a.endpoints.some(e => e.type === 'bulk')))
+        || ifs.find(i => i.alternates.some(a => a.endpoints.filter(e => e.type === 'bulk').length >= 2));
+      if (!data) { try { await d.close(); } catch { } throw new Error('ce périphérique USB n\'est pas un port série de contrôleur de vol'); }
+      const alt = data.alternates.find(a => a.endpoints.some(e => e.type === 'bulk')) || data.alternates[0];
+      const ctrl = ifs.find(i => i.alternates[0].interfaceClass === 2);
+      if (ctrl) { try { await d.claimInterface(ctrl.interfaceNumber); } catch { } }
+      await d.claimInterface(data.interfaceNumber);
+      if (alt.alternateSetting) await d.selectAlternateInterface(data.interfaceNumber, alt.alternateSetting);
+      const epIn = alt.endpoints.find(e => e.type === 'bulk' && e.direction === 'in');
+      const epOut = alt.endpoints.find(e => e.type === 'bulk' && e.direction === 'out');
+      if (ctrl) {
+        const idx = ctrl.interfaceNumber, lc = new Uint8Array(7);
+        new DataView(lc.buffer).setUint32(0, baudRate, true); lc[6] = 8;
+        try { await d.controlTransferOut({ requestType: 'class', recipient: 'interface', request: 0x20, value: 0, index: idx }, lc); } catch { }
+        try { await d.controlTransferOut({ requestType: 'class', recipient: 'interface', request: 0x22, value: 3, index: idx }); } catch { }
+      }
+      const size = Math.max(64, epIn.packetSize || 64) * 256;
+      this.readable = new ReadableStream({
+        async pull(c) {
+          for (;;) {
+            const r = await d.transferIn(epIn.endpointNumber, size);
+            if (r.data && r.data.byteLength) { c.enqueue(new Uint8Array(r.data.buffer.slice(r.data.byteOffset, r.data.byteOffset + r.data.byteLength))); return; }
+            if (r.status === 'stall') await d.clearHalt('in', epIn.endpointNumber);
+          }
+        }
+      });
+      this.writable = new WritableStream({ write: chunk => d.transferOut(epOut.endpointNumber, chunk).then(() => { }) });
+    }
+    async close() { try { await this.dev.close(); } catch { } }
+  }
+  const wrap = dev => { if (!ports.has(dev)) ports.set(dev, new UsbPort(dev)); return ports.get(dev); };
+  const usbSerial = {
+    requestPort: async () => wrap(await nav.usb.requestDevice({ filters: FILTERS })),
+    getPorts: async () => (await nav.usb.getDevices()).map(wrap),
+    addEventListener: (type, fn) => nav.usb.addEventListener(type, e => fn({ target: wrap(e.device) }))
+  };
+  // The serial API the page uses: navigator.serial, or the WebUSB stand-in
+  const api = () => viaUsb() ? usbSerial : nav.serial;
   function crc8(bytes, from, to) {
     let c = 0;
     for (let i = from; i < to; i++) { c ^= bytes[i]; for (let k = 0; k < 8; k++) c = (c & 0x80) ? ((c << 1) ^ 0xD5) & 0xFF : (c << 1) & 0xFF; }
@@ -149,6 +204,6 @@ const USB = (() => {
     } finally { await L.close(); }
     return res;
   }
-  return { present, allowed, readBoard, mspFrame, crc8 };
+  return { present, allowed, api, viaUsb, readBoard, mspFrame, crc8 };
 })();
 if (typeof module !== 'undefined') module.exports = USB;

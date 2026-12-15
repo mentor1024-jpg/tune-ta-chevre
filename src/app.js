@@ -176,8 +176,16 @@ const USB_IDLE = ['Branchez le drone, sans batterie.', 'La première fois, chois
 function usbInit() {
   // phones and tablets without Web Serial (iPhone, iPad, most Android browsers): hide the USB option, files only
   const touchOnly = matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches;
-  if (!USB.present() && touchOnly) { $('#usbBox').classList.add('hidden'); $('#orUsb').classList.add('hidden'); document.documentElement.classList.add('mobile'); return; }
-  if (!USB.present()) { usbBtn.disabled = true; usbSay('Connexion USB indisponible dans ce navigateur.', 'Elle fonctionne dans Chrome ou Edge sur ordinateur (Windows, macOS, Linux, ChromeOS).'); return; }
+  if (!USB.present()) {
+    if (touchOnly) document.documentElement.classList.add('mobile');
+    usbBtn.disabled = true;
+    const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    if (location.protocol === 'http:') usbSay('Connexion USB indisponible sur une adresse non sécurisée.', `Ouvrez la page en https : https://${location.host}${location.pathname}`);
+    else if (ios) usbSay('Connexion USB impossible sur iPad et iPhone.', 'Apple ne laisse aucun navigateur accéder à l\'USB. Déposez plutôt le log et le CLI exportés depuis Betaflight, ou utilisez une tablette Android avec Chrome, ou un ordinateur.');
+    else if (touchOnly) usbSay('Connexion USB indisponible dans ce navigateur.', 'Sur tablette ou téléphone Android, utilisez Chrome à jour (version 148 ou plus récente) et un câble OTG.');
+    else usbSay('Connexion USB indisponible dans ce navigateur.', 'Elle fonctionne dans Chrome ou Edge sur ordinateur (Windows, macOS, Linux, ChromeOS) et dans Chrome sur Android.');
+    return;
+  }
   if (!USB.allowed()) { usbBtn.disabled = true; usbSay('Connexion USB bloquée dans cette vue.', 'Le navigateur interdit l\'accès USB aux pages intégrées. Ouvrez le fichier TuneTaChevre.html dans Chrome ou Edge pour connecter le drone ; le dépôt de fichiers reste disponible ici.'); return; }
   usbSay(...USB_IDLE);
   navigator.serial.addEventListener('connect', e => {

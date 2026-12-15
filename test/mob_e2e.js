@@ -11,6 +11,7 @@ let fails = 0; const ok = (c, m) => { console.log((c ? '  ✓ ' : '  ✗ ') + m)
   ok(!!fc, 'tap sur « Choisir des fichiers » ouvre le sélecteur');
   const t0 = Date.now();
   if (fc) await fc.setFiles(['/tmp/real/5.bbl', '/tmp/e2e/cli_2025.12.txt']); else await pg.setInputFiles('#iAll', ['/tmp/real/5.bbl', '/tmp/e2e/cli_2025.12.txt']);
+  await pg.waitForTimeout(300); await pg.click('#run');
   let st = ''; for (let i = 0; i < 240; i++) { await pg.waitForTimeout(250); st = await pg.textContent('#status'); if (/terminée|rreur/.test(st)) break; }
   ok(/terminée/.test(st), `analyse (CPU ×4 plus lent) en ${((Date.now() - t0) / 1000).toFixed(1)} s : ${st.slice(0, 70)}`);
   ok(await pg.isVisible('#summary') && await pg.isVisible('#tune'), 'résultats affichés');

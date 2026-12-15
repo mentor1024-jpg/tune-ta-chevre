@@ -4,7 +4,7 @@ for (const [w, h, dpr, dark] of [[390, 844, 3, 1], [768, 1024, 2, 0], [1440, 900
   const pg = await b.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: dpr, colorScheme: dark ? 'dark' : 'light' }); const errs = []; pg.on('pageerror', e => errs.push(e.message));
   await pg.goto('file:///home/user/betatune/dist/index.html'); await pg.waitForTimeout(500);
   await pg.screenshot({ path: `/tmp/e2e/m${w}_start.png` });
-  await pg.setInputFiles('#iAll', ['/tmp/real/5.bbl', '/tmp/e2e/cli_2025.12.txt']);
+  await pg.setInputFiles('#iAll', ['/tmp/real/5.bbl', '/tmp/e2e/cli_2025.12.txt']); await pg.waitForTimeout(300); await pg.click('#run');
   for (let i = 0; i < 60 && !/terminée|rreur/.test(await pg.textContent('#status')); i++) await pg.waitForTimeout(250);
   for (let k = 0; k < 3; k++) { await pg.evaluate(() => window.dispatchEvent(new Event('resize'))); await pg.waitForTimeout(300); }
   const over = await pg.evaluate(() => document.documentElement.scrollWidth - innerWidth);

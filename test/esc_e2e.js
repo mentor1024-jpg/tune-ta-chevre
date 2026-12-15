@@ -26,7 +26,7 @@ const CASES = [
     if (c.target) { await pg.fill('#escTarget', c.target); await pg.dispatchEvent('#escTarget', 'change'); ok(/temps mort/.test(await pg.textContent('#escNote')), 'cible décodée : ' + (await pg.textContent('#escNote')).slice(0, 90)); }
     if (c.pwm) await pg.selectOption('#escPwm', c.pwm);
     if (c.amps) { await pg.fill('#escAmps', c.amps); await pg.dispatchEvent('#escAmps', 'change'); }
-    await pg.setInputFiles('#iAll', [LOG, `/tmp/e2e/cli_${c.v}.txt`]);
+    await pg.setInputFiles('#iAll', [LOG, `/tmp/e2e/cli_${c.v}.txt`]); await pg.waitForTimeout(300); await pg.click('#run');
     const st = await waitDone(pg); ok(/terminée/.test(st), 'analyse : ' + st.slice(0, 70));
     ok(await pg.isVisible('#esc'), 'section ESC affichée');
     const title = await pg.textContent('#escTitle'); ok(title.includes(c.ver), 'titre : ' + title);
@@ -51,7 +51,7 @@ const CASES = [
   const pg = await ctx.newPage(); const errs = []; pg.on('pageerror', e => errs.push(e.message));
   await pg.goto(PAGE); await pg.waitForTimeout(400);
   await pg.selectOption('#escFw', 'bluejay'); await pg.selectOption('#escVer', '0.21'); await pg.fill('#escTarget', 'Q-H-25');
-  await pg.setInputFiles('#iAll', [LOG, '/tmp/e2e/cli_2025.12.txt']); await waitDone(pg);
+  await pg.setInputFiles('#iAll', [LOG, '/tmp/e2e/cli_2025.12.txt']); await pg.waitForTimeout(300); await pg.click('#run'); await waitDone(pg);
   const ov = await pg.evaluate(() => document.documentElement.scrollWidth - innerWidth); ok(ov <= 0, `débordement horizontal ${ov}px`);
   await pg.locator('#esc').screenshot({ path: '/tmp/esc_mobile.png' });
   await pg.goto(PAGE); await pg.waitForTimeout(300); await pg.locator('#escFw').scrollIntoViewIfNeeded(); await pg.screenshot({ path: '/tmp/esc_form_mobile.png' });

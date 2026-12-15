@@ -13,7 +13,7 @@ async function download(pg, sel) { const [d] = await Promise.all([pg.waitForEven
     const pg = await ctx.newPage(); const errs = []; pg.on('pageerror', e => errs.push(e.message)); pg.on('console', m => m.type() === 'error' && errs.push(m.text()));
     await pg.goto(PAGE); await pg.waitForTimeout(500);
     ok(await pg.isHidden('#summary'), 'page vide au départ (résultats cachés)');
-    await pg.setInputFiles('#iAll', [LOG, `/tmp/e2e/cli_${v}.txt`]);
+    await pg.setInputFiles('#iAll', [LOG, `/tmp/e2e/cli_${v}.txt`]); await pg.waitForTimeout(300); await pg.click('#run');
     const st = await waitDone(pg); ok(/terminée/.test(st), 'analyse : ' + st.slice(0, 90));
     const hint = await pg.textContent('#verHint'); ok(hint.includes(`Betaflight ${v}`), 'version : ' + hint.slice(0, 140));
     ok(await pg.isVisible('#summary') && await pg.isVisible('#compare'), 'sections de résultats affichées');
@@ -45,7 +45,7 @@ async function download(pg, sel) { const [d] = await Promise.all([pg.waitForEven
   fs.writeFileSync('/tmp/e2e/random.txt', 'hello world\nnot a config\n');
   await pg.setInputFiles('#iAll', ['/tmp/e2e/random.txt']); await pg.waitForTimeout(500);
   ok(/ni un log/.test(await pg.textContent('#status')), 'fichier inconnu refusé avec un message clair');
-  await pg.setInputFiles('#iAll', ['/tmp/big20.bbl']); const t = Date.now(); st = await waitDone(pg);
+  await pg.setInputFiles('#iAll', ['/tmp/big20.bbl']); await pg.waitForTimeout(300); await pg.click('#run'); const t = Date.now(); st = await waitDone(pg);
   ok(/terminée/.test(st), `log de 19,4 Mo : ${((Date.now() - t) / 1000).toFixed(1)} s, ${st.slice(0, 70)}`);
   await pg.click('#xBbl'); await pg.click('#xCli'); ok((await pg.textContent('#fBbl')).includes('pas encore') && (await pg.textContent('#fCli')).includes('pas encore'), 'boutons × : log et CLI retirés');
   await pg.click('#run'); await pg.waitForTimeout(300); ok(/Ajoutez au moins/.test(await pg.textContent('#status')), 'Analyser sans fichier : message clair');

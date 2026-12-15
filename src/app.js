@@ -115,8 +115,14 @@ async function addFiles(list, fromUsb) {
     else msgs.push(`${f.name} n'est ni un log Blackbox, ni un CLI Betaflight, ni une image.`);
   }
   if (msgs.length) status(msgs.join(' '), true);
-  if (changed || (img && (S.bbl || S.cliText.trim()))) runAnalysis(false);
+  if (changed || (img && (S.bbl || S.cliText.trim()))) filesReady(msgs.length > 0);
 }
+// New files never start the analysis: the pilot clicks "Chèvre-moi ce vol !"
+function filesReady(keepMsg) {
+  document.querySelectorAll('[data-res]').forEach(e => e.classList.add('hidden'));
+  if (!keepMsg) status('Fichiers prêts. Cliquez sur « Chèvre-moi ce vol ! » pour lancer l\'analyse.');
+}
+const resultsShown = () => !$('#summary').classList.contains('hidden');
 async function setBbl(f) {
   const buf = new Uint8Array(await f.arrayBuffer());
   const segs = BBL.split(buf).filter(sg => sg.end - sg.start > 2048);
@@ -222,10 +228,10 @@ async function usbImport(port) {
 }
 usbInit();
 $('#xEsc').addEventListener('click', () => { S.escFile = null; S.escInfo = null; $('#escPrev').classList.add('hidden'); slot('Esc', '', 'pas encore ajoutée'); });
-$('#seg').addEventListener('change', () => runAnalysis(false));
+$('#seg').addEventListener('change', () => resultsShown() && runAnalysis(false));
 $('#pasteBtn').addEventListener('click', () => { const t = $('#cliText'); t.classList.toggle('hidden'); if (!t.classList.contains('hidden')) t.focus(); });
 let pasteT = null;
-$('#cliText').addEventListener('input', e => { setCli(e.target.value, 'texte collé'); clearTimeout(pasteT); pasteT = setTimeout(() => S.cliText.trim() && runAnalysis(false), 900); });
+$('#cliText').addEventListener('input', e => { setCli(e.target.value, 'texte collé'); clearTimeout(pasteT); pasteT = setTimeout(() => S.cliText.trim() && filesReady(false), 900); });
 
 // Version: automatic from the CLI, then from the log; the user can force one
 function resolveVersion() {

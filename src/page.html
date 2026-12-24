@@ -256,6 +256,11 @@ footer .ver{font-size:12px;opacity:.8;margin:0}
 .btn.run:disabled .logo{animation:chevre 1s ease-in-out infinite}
 @keyframes chevre{50%{transform:rotate(12deg)}}
 @media(prefers-reduced-motion:reduce){.btn.run .logo{transition:none;animation:none!important}}
+.btn.run.off .logo{animation:none}
+.inj{display:flex;flex-direction:column;align-items:center;gap:18px;margin-top:36px}
+.inj .usb{width:100%;max-width:760px}.inj .usb .ut{flex-basis:100%}
+.injbak{flex-basis:100%;display:flex;align-items:center;gap:10px 14px;flex-wrap:wrap;font-size:14px;color:var(--mute);overflow-wrap:anywhere}
+@media(max-width:600px){.inj .btn.run span{white-space:normal;text-align:left}}
 .usb .btn{font-size:15px;padding:10px 20px;min-height:40px;margin:0}
 .usb .btn:disabled{opacity:.45;cursor:not-allowed}
 .usb .ut{flex:1;min-width:220px;font-size:14px;line-height:1.45;color:var(--mute)}
@@ -504,7 +509,17 @@ __ANALYTICS__
       <button class="btn ghost" id="dlChg" type="button">Télécharger seulement les changements</button>
     </div>
     <p class="status" id="dlStatus" role="status"></p>
-    <p class="meta center">Avant d'appliquer : sauvegardez votre config (<code>diff all</code>), collez le fichier dans l'onglet CLI, puis vérifiez la température des moteurs après un vol court.</p>
+    <div class="inj">
+      <button class="btn run" id="inject" type="button" aria-label="Injecter les réglages dans le drone : Injecte-moi cette chèvre !">__LOGO_SVG__<span>Injecte-moi cette chèvre !</span></button>
+      <div class="usb hidden" id="injBox">
+        <p class="ut" id="injHint" role="status"></p>
+        <button class="btn hidden" id="injGo" type="button">Confirmer l'injection</button>
+        <button class="btn ghost hidden" id="injNo" type="button">Annuler</button>
+        <div class="ubar hidden" id="injBar"><i></i></div>
+        <div class="injbak hidden" id="injBak"><button class="mini" id="injBakBtn" type="button">Télécharger à nouveau la sauvegarde</button><span id="injBakSt" role="status"></span></div>
+      </div>
+    </div>
+    <p class="meta center">Pour appliquer le fichier à la main : sauvegardez votre config (<code>diff all</code>), collez le fichier dans l'onglet CLI, puis vérifiez la température des moteurs après un vol court.</p>
   </div>
 </section>
 

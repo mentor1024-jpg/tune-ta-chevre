@@ -381,7 +381,7 @@ function modelFor() {
     const fl = MODEL.flownFromHeader(S.dec.header.raw, S.v), cls = REC.hardware(S.hw, S.A, S.cur).cls, key = S.v + '|' + cls;
     if (S._idFor !== S.dec || S._idKey !== key) { S.ID = MODEL.identify(S.dec, S.A, fl, S.v, cls); S._idFor = S.dec; S._idKey = key; S._tune = {}; }
     if (!S.ID) return null;
-    if (!(S.style in S._tune)) S._tune[S.style] = MODEL.tune(S.ID, fl, S.v, S.A, S.style, REC.filterCaps(S.cur));
+    if (!(S.style in S._tune)) S._tune[S.style] = MODEL.tune(S.ID, fl, S.v, S.A, S.style, REC.filterCaps(S.cur, S.A));
     return { id: S.ID, tune: S._tune[S.style], flown: fl };
   } catch (e) { console.error(e); return null; }
 }
@@ -471,7 +471,7 @@ function renderSummary() {
   const lt = [st[0], st[1]].filter(s => s && s.t50).map(s => s.t50), tm = lt.length ? lt.reduce((a, b) => a + b) / lt.length : null;
   $('#sumLead').innerHTML = `${esc(fr(A.duration, 0))} s de vol analysées. ${nCh ? `<b>${nCh} réglages</b> proposés dans ${nOn} domaines.` : 'Aucun changement nécessaire.'}`;
   $('#kpis').innerHTML = [
-    kpi(om == null ? '–' : (om > 0 ? '+' : '') + fr(om, 0) + ' %', 'dépassement max roll/pitch', '', om != null && om > 10),
+    kpi(om == null ? '–' : (om > 0 ? '+' : '') + fr(om, 0) + ' %', 'dépassement max roll/pitch', '', om != null && om > 35),
     kpi(tm == null ? '–' : fr(tm, 0) + ' ms', 'pour atteindre 50 % de la consigne'),
     kpi(fr(A.noise.filt, 1) + ' °/s', 'bruit gyro filtré > 80 Hz'),
     kpi(fr(A.sat, 1) + ' %', 'du vol avec un moteur à 100 %', '', A.sat > 5),
@@ -518,7 +518,7 @@ function renderNoise() {
   const A = S.A, has = !!A;
   for (const id of ['#noise .chartcard', '#noiseFind']) document.querySelectorAll(id).forEach(e => e.classList.toggle('hidden', !has));
   if (!has) { $('#noiseTitle').textContent = 'Le bruit, fréquence par fréquence.'; $('#noiseLead').textContent = 'Ajoutez un log Blackbox pour voir le spectre du bruit.'; return; }
-  const nf = A.noise.filt, cls = nf < 0.7 ? 'très propre' : nf < 1.6 ? 'propre' : nf < 3 ? 'moyen' : 'bruyant';
+  const nf = A.noise.filt, nz = S.recs && S.recs.target.nz ? S.recs.target.nz.g : 1, cls = nf < 0.7 * nz ? 'très propre' : nf < 1.6 * nz ? 'propre' : nf < 3 * nz ? 'moyen' : 'bruyant';
   $('#noiseTitle').textContent = `Un gyro ${cls}${A.resonance ? `, une résonance à ${A.resonance.hz} Hz` : ''}.`;
   $('#noiseLead').innerHTML = A.noise.unf != null
     ? `Les filtres ramènent le bruit au-dessus de 80 Hz de <b>${esc(fr(A.noise.unf, 0))} °/s</b> à <b>${esc(fr(nf, 1))} °/s</b>. ${A.hasRpm ? 'La ligne pointillée suit la fréquence des moteurs mesurée par l\'eRPM.' : 'Pas d\'eRPM dans le log : le filtre RPM n\'est pas actif.'}`
@@ -618,17 +618,17 @@ function renderStep() {
   const st = A.step, names = ['Roll', 'Pitch', 'Yaw'], vars = ['--roll', '--pitch', '--yaw'];
   const o = [0, 1].filter(a => st[a]).map(a => st[a].ovs);
   const worst = o.length ? Math.max(...o) : null;
-  $('#stepTitle').textContent = worst == null ? 'Pas assez de mouvements de sticks.' : worst > 1.12 ? 'Un peu trop de rebond.' : worst < 1.0 && [0, 1].some(a => st[a] && st[a].t50 > S.recs.target.t50 * 1.15) ? 'Une réponse un peu molle.' : 'Une réponse nette et bien amortie.';
+  $('#stepTitle').textContent = worst == null ? 'Pas assez de mouvements de sticks.' : worst > 1.35 ? 'Un peu trop de rebond.' : worst < 1.0 && [0, 1].some(a => st[a] && st[a].t50 > S.recs.target.t50 * 1.15) ? 'Une réponse un peu molle.' : 'Une réponse nette et bien amortie.';
   $('#stepLead').innerHTML = worst == null ? 'La réponse indicielle demande des mouvements francs (flips, rolls) sur roll et pitch.' : '';
   $('#stepLead').hidden = worst != null;
-  const St = REC.STYLES[S.style] || REC.STYLES.freestyle, tg = S.recs.target, ovMax = { race: 10, cine: 5 }[S.style] ?? 8;
+  const St = REC.STYLES[S.style] || REC.STYLES.freestyle, tg = S.recs.target, ovMax = 35;
   const lagMax = tg.lag != null ? tg.lag + St.lagT : null;
   const pill = (ok, txtOk, txtBad) => `<em class="vd ${ok ? 'ok' : 'bad'}">${ok ? txtOk : txtBad}</em>`;
   const row = (lbl, val, v) => `<div class="mr"><span>${lbl}</span><b>${val}</b>${v || ''}</div>`;
   $('#axes3').innerHTML = st.map((s, a) => {
     const head = `<h4><i style="background:var(${vars[a]})"></i>${names[a]}</h4>`;
     if (!s) return `<div class="ax">${head}<p>Pas assez de mouvements francs sur cet axe pour mesurer.</p></div>`;
-    const ov = (s.ovs - 1) * 100, oMax = a === 2 ? 20 : ovMax, tMax = tg.t50 * (a === 2 ? 1.6 : 1.15), lg = A.lag[a], lMax = lagMax != null ? lagMax * (a === 2 ? 1.5 : 1) + 3 : null;
+    const ov = (s.ovs - 1) * 100, oMax = ovMax, tMax = tg.t50 * (a === 2 ? 1.6 : 1.15), lg = A.lag[a], lMax = lagMax != null ? lagMax * (a === 2 ? 1.5 : 1) + 3 : null;
     return `<div class="ax">${head}`
       + row('Dépassement', `${ov >= 0 ? '+' : ''}${fr(ov, 0)} %`, pill(ov <= oMax, 'Bon', 'Trop haut'))
       + row('Temps de réponse', `${fr(s.t50, 0)} ms`, pill(s.t50 <= tMax, 'Bon', 'Lent'))

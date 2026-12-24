@@ -31,7 +31,7 @@ async function one([name, d, s0, sim]) {
     const u8 = SIM.generate({ seconds: 26, seed: 7 + i, ...d.q, ...sim, pid: { P: AX.map(x => cur['p_' + x]), I: AX.map(x => cur['i_' + x]), D: AX.map(x => cur['d_min_' + x]), F: AX.map(x => cur['f_' + x]) }, filt: { g1: c[0].g1 ? c[0].g1.hz : 3000, g2: cur.gyro_lpf2_static_hz, d1: c[0].d1.hz, d2: cur.dterm_lpf2_static_hz } });
     const dec = await BBL.decode(u8, BBL.split(u8)[0]), A = ANA.analyze(dec, {}); h.osc = Math.max(...A.osc.map(o => o ? o.db : 0)); h.ovs = Math.max(A.step[0] ? A.step[0].ovs : 0, A.step[1] ? A.step[1].ovs : 0);
     const fl = MODEL.flownFromHeader(dec.header.raw, V); Object.assign(fl, cur); const cls = REC.hardware(d.hw, A, cur).cls, id = MODEL.identify(dec, A, fl, V, cls);
-    const T = id && MODEL.tune(id, fl, V, A, 'freestyle', REC.filterCaps ? REC.filterCaps(cur) : undefined);
+    const T = id && MODEL.tune(id, fl, V, A, 'freestyle', REC.filterCaps ? REC.filterCaps(cur, A) : undefined);
     h.nd = A.noise.dterm; h.src = T ? 'modèle' : 'règles';
     const out = REC.build({ A, cur, v: V, hw: d.hw, style: 'freestyle', esc: null, model: id ? { id, tune: T, flown: fl } : null });
     cur = { ...cur }; for (const it of out.items) if (it.on) for (const x of it.changes) cur[x.logical || x.key] = x.to;

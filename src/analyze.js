@@ -344,9 +344,9 @@ const ANA = (() => {
     let t90 = null; for (let i = 0; i < y.length; i++) if (y[i] >= 0.9 * fin) { t90 = tms[i]; break; }
     // Can this curve drive a PID change? It needs real stick movements, and two halves of the flight that agree.
     const ovOf = (h, c) => { let p = 0, f = 0, m = 0; for (let i = 0; i < R; i++) { const v = h[i] / c; if (i / fs < 0.25) p = Math.max(p, v); if (i >= Math.floor(R * 0.3)) { f += v; m++; } } return p / (f / m); };
-    const spread = nh[0] && nh[1] ? Math.abs(ovOf(half[0], nh[0]) - ovOf(half[1], nh[1])) : null;
+    const ovsH = nh[0] && nh[1] ? [ovOf(half[0], nh[0]), ovOf(half[1], nh[1])] : null, spread = ovsH ? Math.abs(ovsH[0] - ovsH[1]) : null;
     const ok = nMove >= 12 && spread != null && spread < 0.1;
-    return { t: tms, y, peak: pk, tPeak: tpk, t50, t90, final: fin, ovs: pk / fin, n, nMove, spread, ok, hi: nHi > 2 ? Array.from(accHi, v => v / nHi) : null };
+    return { t: tms, y, peak: pk, tPeak: tpk, t50, t90, final: fin, ovs: pk / fin, n, nMove, spread, ovsH, ok, hi: nHi > 2 ? Array.from(accHi, v => v / nHi) : null };
   }
 
   // Tracking delay: lag that best aligns the rates of change of setpoint and gyro (5 ms smoothing),

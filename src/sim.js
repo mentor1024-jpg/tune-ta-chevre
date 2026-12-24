@@ -64,7 +64,7 @@ const SIM = (() => {
     // Pilot program: setpoints (deg/s) and throttle (0..1)
     const sp = [new Float32Array(N), new Float32Array(N), new Float32Array(N)], thr = new Float32Array(N);
     const moves = [];
-    for (let t = 1.2; t < dur - 1; t += 0.55 + R() * 0.6) moves.push({ t, ax: R() < 0.5 ? 0 : (R() < 0.8 ? 1 : 2), a: (R() < 0.5 ? -1 : 1) * (250 + R() * 450), d: 0.18 + R() * 0.35 });
+    for (let t = 1.2; t < dur - 1; t += 0.55 + R() * 0.6) moves.push({ t, ax: R() < 0.5 ? 0 : (R() < 0.8 ? 1 : 2), a: (R() < 0.5 ? -1 : 1) * (250 + R() * 450) * (opts.sticks ?? 1), d: 0.18 + R() * 0.35 });
     for (let k = 0; k < N; k++) {
       const t = k * dt;
       let th = 0.32 + 0.06 * Math.sin(t * 0.7) + 0.05 * Math.sin(t * 2.3);
@@ -87,7 +87,8 @@ const SIM = (() => {
     const pt1 = (fc) => { const rc = 1 / (2 * Math.PI * fc); return dt / (rc + dt); };
     const turb = [0, 0, 0], kTurb = pt1(40);
     const spL = [0, 0, 0], kRelax = pt1(15);
-    const kG1 = pt1(250), kG2 = pt1(500), kD1 = pt1(90), kD2 = pt1(150);
+    const FI = { g1: 250, g2: 500, d1: 90, d2: 150, ...(opts.filt || {}) }; // lowpass cutoffs, Hz
+    const kG1 = pt1(FI.g1), kG2 = pt1(FI.g2), kD1 = pt1(FI.d1), kD2 = pt1(FI.d2);
     const W = writer();
     const hdr = [
       'Product:Blackbox flight data recorder by Nicholas Sherlock', 'Data version:2', 'I interval:64', 'P interval:1/2', 'P ratio:32',
@@ -100,7 +101,7 @@ const SIM = (() => {
       'gyro_scale:0x3f800000', 'acc_1G:2048', 'vbatscale:110', 'vbatcellvoltage:330,350,430', 'currentSensor:0,400',
       `rollPID:${pid.P[0]},${pid.I[0]},${pid.D[0]}`, `pitchPID:${pid.P[1]},${pid.I[1]},${pid.D[1]}`, `yawPID:${pid.P[2]},${pid.I[2]},${pid.D[2]}`,
       `d_min:${pid.D.join(',')}`, `ff_weight:${pid.F.join(',')}`, 'dshot_bidir:1', 'motor_poles:14', 'debug_mode:0',
-      'gyro_lowpass_hz:250', 'gyro_lowpass2_hz:500', 'dterm_lpf_hz:90', 'dterm_lpf2_hz:150', 'dyn_notch_count:3', 'dyn_notch_q:300', 'dyn_notch_min_hz:100', 'dyn_notch_max_hz:600',
+      `gyro_lowpass_hz:${FI.g1}`, `gyro_lowpass2_hz:${FI.g2}`, `dterm_lpf_hz:${FI.d1}`, `dterm_lpf2_hz:${FI.d2}`, 'dyn_notch_count:3', 'dyn_notch_q:300', 'dyn_notch_min_hz:100', 'dyn_notch_max_hz:600',
       'gyro_rpm_notch_harmonics:3', 'rates_type:3', 'rc_rates:7,7,7', 'rc_expo:0,0,0', 'rates:67,67,67', 'tpa_rate:65', 'tpa_breakpoint:1350',
       'motor_pwm_protocol:6', 'features:541130760',
     ];
@@ -130,7 +131,7 @@ const SIM = (() => {
         // Plant: rate responds to lagged torque, drag, propwash disturbance
         const sd = opts.desync ? opts.desync.filter(e => t >= e.t && t < e.t + e.dur) : [];
         const stallD = sd.reduce((acc, e) => acc + 900 * (a === 0 ? (e.m < 2 ? 1 : -1) : a === 1 ? (e.m % 2 ? 1 : -1) : 0), 0);
-        const dist = stallD + wash * 160 * wMul * Math.sin(2 * Math.PI * 38 * t + a) * (a < 2 ? 1 : 0.3) + turb[a] * (opts.turb ?? 1);
+        const dist = stallD + wash * 160 * wMul * Math.sin(2 * Math.PI * 38 * t + a) * (a < 2 ? 1 : 0.3) + turb[a] * (opts.turb ?? 1) + (opts.hits ? opts.hits.reduce((q, h) => q + (t >= h && t < h + 0.04 ? 9000 * (a === 1 ? 1 : -0.8) * Math.sin(2 * Math.PI * 90 * (t - h) + 0.8) : 0), 0) : 0); // hits: wall contacts
         const acc = torque[a] * (a === 2 ? (opts.gy || 22000) : (opts.g || 38000)) - w[a] * 1.2 + dist * 2.5;
         w[a] += acc * dt;
         const oscV = osc && a < 2 ? osc.amp * Math.sin(2 * Math.PI * osc.hz * t + a) : 0;

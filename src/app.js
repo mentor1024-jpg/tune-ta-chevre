@@ -381,7 +381,7 @@ function modelFor() {
     const fl = MODEL.flownFromHeader(S.dec.header.raw, S.v), cls = REC.hardware(S.hw, S.A, S.cur).cls, key = S.v + '|' + cls;
     if (S._idFor !== S.dec || S._idKey !== key) { S.ID = MODEL.identify(S.dec, S.A, fl, S.v, cls); S._idFor = S.dec; S._idKey = key; S._tune = {}; }
     if (!S.ID) return null;
-    if (!(S.style in S._tune)) S._tune[S.style] = MODEL.tune(S.ID, fl, S.v, S.A, S.style);
+    if (!(S.style in S._tune)) S._tune[S.style] = MODEL.tune(S.ID, fl, S.v, S.A, S.style, REC.filterCaps(S.cur));
     return { id: S.ID, tune: S._tune[S.style], flown: fl };
   } catch (e) { console.error(e); return null; }
 }

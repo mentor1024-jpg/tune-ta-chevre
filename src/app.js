@@ -741,13 +741,15 @@ function renderProfile(unknown) {
   const h = $('#profHint'); h.hidden = !unknown.length;
   h.textContent = unknown.length ? `À vérifier à la main dans le profil ${to + 1} : ${unknown.join(', ')}.` : '';
 }
+// Bring the chosen profile to the top of both CLI panes
+function showProfile() {
+  const pre = $('#preNew'), row = [...pre.children].find(d => d.textContent.trim() === `profile ${targetProfile()}`) || pre.querySelector('.add');
+  if (row) pre.scrollTop = $('#preCur').scrollTop = Math.max(0, row.offsetTop - pre.offsetTop - 12);
+}
 $('#profSeg').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   S.profile = +b.dataset.p; renderCompare();
   $(`#profSeg [data-p="${S.profile}"]`).focus({ preventScroll: true });
-  // show the profile that was just picked in both panes
-  const row = [...$('#preNew').children].find(d => d.textContent.trim() === `profile ${S.profile}`);
-  if (row) $('#preNew').scrollTop = $('#preCur').scrollTop = Math.max(0, row.offsetTop - $('#preNew').offsetTop - 12);
 });
 const CATS = [['PID', /^(p_|i_|d_|f_|d_min|d_max|simplified_(master|pi|i_|d_|feedforward|pitch|dmax))/], ['Filtres', /^(gyro_|dterm_|dyn_notch|dyn_lpf|rpm_|simplified_(gyro|dterm))/], ['Moteurs et ESC', /^(dshot|motor_|dyn_idle|idle_min_rpm|thrust|vbat_sag)/], ['Rates', /^(rates_type|roll_|pitch_|yaw_)/], ['Comportement', /./]];
 function renderCompare() {
@@ -766,10 +768,22 @@ function renderCompare() {
   // Side by side
   const curText = S.parsed ? S.cliTextUsed : '# Aucun CLI fourni : seuls les changements sont disponibles.\n';
   const newText = full || changes;
-  const lineHtml = (l, side, other) => {
+  // The CLI counts profiles from 0: the text stays as Betaflight needs it, with the 1-based name shown next to it (CSS, never copied).
+  // Profiles that do not receive the tune are dimmed.
+  const target = targetProfile();
+  const marks = (lines, side) => { let sec = null; return lines.map(l => {
+    const t = (l || '').trim(), m = /^(rate)?profile\s+(\d+)$/.exec(t);
+    if (/^#\s*(restore|save|master)/.test(t)) sec = null;
+    if (!m) return { dim: sec !== null && sec !== target };
+    const n = +m[2]; sec = m[1] ? null : n;
+    if (m[1]) return { label: `Rates ${n + 1}` };
+    return { dim: n !== target, label: `Profil ${n + 1}` + (side === 'new' ? n === target ? ' : reçoit les réglages' : ' : inchangé' : '') };
+  }); };
+  const lineHtml = (l, side, other, mark) => {
     const hit = /^\s*(set|profile)\s/.test(l) && (other == null || other.trim() !== l.trim());
     const cls = hit ? (side === 'cur' ? 'del' : 'add') : /^\s*#/.test(l) ? 'cm' : '';
-    return `<div${cls ? ` class="${cls}"` : ''}>${esc(l) || ' '}</div>`;
+    const all = [cls, mark.dim && 'dim'].filter(Boolean).join(' ');
+    return `<div${all ? ` class="${all}"` : ''}${mark.label ? ` data-label="${mark.label}"` : ''}>${esc(l) || ' '}</div>`;
   };
   // Align both files line by line (LCS on lines, with changed 'set' lines paired)
   const A1 = curText.replace(/\r/g, '').split('\n'), B1 = newText.split('\n'), rowsA = [], rowsB = [];
@@ -795,9 +809,10 @@ function renderCompare() {
     }
   }
   const blank = '<div class="gap"> </div>';
-  $('#preCur').innerHTML = rowsA.map((l, i) => l == null ? blank : lineHtml(l, 'cur', rowsB[i])).join('');
-  $('#preNew').innerHTML = rowsB.map((l, i) => l == null ? blank : lineHtml(l, 'new', rowsA[i])).join('');
-  const first = $('#preNew .add'); if (first) { $('#preNew').scrollTop = $('#preCur').scrollTop = Math.max(0, first.offsetTop - 60); }
+  const mA = marks(rowsA, 'cur'), mB = marks(rowsB, 'new');
+  $('#preCur').innerHTML = rowsA.map((l, i) => l == null ? blank : lineHtml(l, 'cur', rowsB[i], mA[i])).join('');
+  $('#preNew').innerHTML = rowsB.map((l, i) => l == null ? blank : lineHtml(l, 'new', rowsA[i], mB[i])).join('');
+  showProfile();
   $('#dlFull').disabled = !full; $('#dlFull').title = full ? '' : 'Ajoutez votre CLI pour obtenir le fichier complet';
   S.files = { changes, full };
 }

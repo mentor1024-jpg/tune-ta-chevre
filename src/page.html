@@ -225,6 +225,8 @@ td.new{font-weight:700;color:var(--acc)}
 .code pre div{padding:0 18px;white-space:pre}
 .code pre .del{background:color-mix(in srgb,#ff453a 16%,transparent)}
 .code pre .add{background:color-mix(in srgb,var(--good) 18%,transparent)}
+.code pre .dim{opacity:.4}
+.code pre [data-label]::after{content:attr(data-label);margin-left:14px;padding:1px 9px;border-radius:980px;background:color-mix(in srgb,var(--acc) 22%,transparent);font:600 12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Arial,sans-serif}
 .code pre .cm{color:var(--mute)}
 .code pre .gap{background:repeating-linear-gradient(135deg,transparent 0 6px,color-mix(in srgb,var(--ink) 5%,transparent) 6px 8px)}
 .mini{min-height:36px;padding:0 14px;font-size:14px;border-radius:980px;border:1px solid var(--line);background:transparent;cursor:pointer}

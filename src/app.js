@@ -10,7 +10,7 @@ const css = (el, v) => {
 const store = { get(k, d) { try { return localStorage.getItem('bt_' + k) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem('bt_' + k, v); } catch { } } };
 
 // ---------- State
-const S = { bbl: null, bblName: '', segs: [], cliText: '', cliName: '', escFile: null, escInfo: null, dec: null, A: null, parsed: null, cur: null, v: '4.5', style: 'freestyle', recs: null, demo: false, specSrc: 'gyro', specAx: 0 };
+const S = { bbl: null, bblName: '', segs: [], cliText: '', cliName: '', escFile: null, escInfo: null, dec: null, A: null, parsed: null, cur: null, v: '4.5', style: 'freestyle', recs: null, demo: false, profile: null, specSrc: 'gyro', specAx: 0 };
 
 // ---------- Controls
 const verSel = $('#ver'), styleSel = $('#style');
@@ -292,6 +292,7 @@ async function doAnalysis(demo, scroll) {
     }
     S.parsed = S.cliTextUsed.trim() ? CLI.parse(S.cliTextUsed) : null;
     if (S.parsed && !Object.keys(S.parsed.master).length && !Object.keys(S.parsed.profiles).length) { S.parsed = null; warn.push('Le CLI ne contient aucun réglage lisible : il est ignoré.'); }
+    S.profile = null; // back to the active profile of the new config
     S.dec = null; S.A = null;
     if (u8) {
       try {
@@ -327,7 +328,7 @@ async function doAnalysis(demo, scroll) {
 function showSeeResults() {
   const s = $('#status'); const a = document.createElement('a'); a.href = '#summary'; a.textContent = ' Voir les résultats ↓'; a.className = 'see'; s.appendChild(a);
 }
-$('#run').addEventListener('click', () => runAnalysis(false, true));
+$('#run').addEventListener('click', () => { clearTimeout(pasteT); runAnalysis(false, true); }); // a pending paste check must not hide the new results
 
 function currentConfig() {
   const v = S.v;
@@ -722,13 +723,40 @@ function meta() {
 }
 function buildFiles() {
   const ch = activeChanges();
-  const changes = CLI.changesText(ch, S.parsed, S.v, meta());
-  const full = S.parsed ? CLI.applyToFile(S.parsed, ch, S.v) : null;
-  return { ch, changes, full };
+  const from = activeProfile(), to = targetProfile();
+  const t = CLI.retarget(ch, S.parsed, S.v, S.cur, to);
+  const profileNote = to === from ? `Profil PID ${to + 1} (« profile ${to} » dans le CLI)` : `Profil PID ${to + 1} (« profile ${to} » dans le CLI) : copie du profil ${from + 1} avec les réglages proposés`;
+  const changes = CLI.changesText(t.changes, t.p, S.v, { ...meta(), profileNote });
+  const full = S.parsed ? CLI.applyToFile(t.p, t.changes, S.v) : null;
+  return { ch, changes, full, unknown: t.unknown };
 }
+// PID profile that receives the tune (0-based like the CLI; shown 1-based like Betaflight Configurator)
+const activeProfile = () => S.parsed ? S.parsed.activeProfile : 0;
+const targetProfile = () => S.profile ?? activeProfile();
+function renderProfile(unknown) {
+  const from = activeProfile(), to = targetProfile();
+  const list = from > 2 ? [0, 1, 2, from] : [0, 1, 2]; // 2025.12+ has a 4th profile: offered only when it is the one in use
+  $('#profSeg').innerHTML = list.map(n => `<button type="button" data-p="${n}" aria-pressed="${n === to}">Profil ${n + 1}</button>`).join('');
+  const src = S.parsed ? `le profil ${from + 1}, actif dans votre CLI` : 'le profil 1 (sans CLI, on suppose que vous volez dessus)';
+  let t = to === from ? `Les réglages modifient ${src}.`
+    : `Le profil ${to + 1} devient une copie du profil ${from + 1} avec les réglages proposés : son contenu actuel est remplacé, le profil ${from + 1} garde ses PIDs. Le drone sera sur le profil ${to + 1} après l'injection.`;
+  t += ' Les filtres gyro, les réglages moteurs et les rates ne dépendent pas du profil PID : ils changent quel que soit votre choix.';
+  t += ` Le CLI compte à partir de 0 : le profil ${to + 1} s'y écrit « profile ${to} ».`;
+  if (unknown.length) t += ` À vérifier à la main dans le profil ${to + 1} : ${unknown.join(', ')}.`;
+  $('#profHint').textContent = t;
+}
+$('#profSeg').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  S.profile = +b.dataset.p; renderCompare();
+  $(`#profSeg [data-p="${S.profile}"]`).focus({ preventScroll: true });
+  // show the profile that was just picked in both panes
+  const row = [...$('#preNew').children].find(d => d.textContent.trim() === `profile ${S.profile}`);
+  if (row) $('#preNew').scrollTop = $('#preCur').scrollTop = Math.max(0, row.offsetTop - $('#preNew').offsetTop - 12);
+});
 const CATS = [['PID', /^(p_|i_|d_|f_|d_min|d_max|simplified_(master|pi|i_|d_|feedforward|pitch|dmax))/], ['Filtres', /^(gyro_|dterm_|dyn_notch|dyn_lpf|rpm_|simplified_(gyro|dterm))/], ['Moteurs et ESC', /^(dshot|motor_|dyn_idle|idle_min_rpm|thrust|vbat_sag)/], ['Rates', /^(rates_type|roll_|pitch_|yaw_)/], ['Comportement', /./]];
 function renderCompare() {
-  const { ch, changes, full } = buildFiles();
+  const { ch, changes, full, unknown } = buildFiles();
+  renderProfile(unknown);
   const groups = CATS.map(([n]) => ({ n, rows: [] }));
   for (const c of ch) { const gi = CATS.findIndex(([, re]) => re.test(c.key)); groups[gi].rows.push(c); }
   const body = groups.filter(g => g.rows.length).map(g => `<tr class="cat"><td colspan="4">${esc(g.n)}</td></tr>` + g.rows.map(c => {
@@ -742,29 +770,37 @@ function renderCompare() {
   // Side by side
   const curText = S.parsed ? S.cliTextUsed : '# Aucun CLI fourni : seuls les changements sont disponibles.\n';
   const newText = full || changes;
-  const keys = new Set(ch.map(c => c.key));
-  const lineHtml = (l, side) => {
-    const m = /^\s*set\s+(\S+)\s*=/.exec(l), hit = m && keys.has(m[1]);
+  const lineHtml = (l, side, other) => {
+    const hit = /^\s*(set|profile)\s/.test(l) && (other == null || other.trim() !== l.trim());
     const cls = hit ? (side === 'cur' ? 'del' : 'add') : /^\s*#/.test(l) ? 'cm' : '';
     return `<div${cls ? ` class="${cls}"` : ''}>${esc(l) || ' '}</div>`;
   };
   // Align both files line by line (LCS on lines, with changed 'set' lines paired)
   const A1 = curText.replace(/\r/g, '').split('\n'), B1 = newText.split('\n'), rowsA = [], rowsB = [];
-  const norm = l => { const m = /^\s*set\s+(\S+)\s*=/.exec(l); return m ? 'set ' + m[1] : l.trim(); };
+  // 'set' lines are paired by section + name, since every profile repeats the same names
+  const tags = lines => { let sec = ''; return lines.map(l => { const t = l.trim(), m = /^set\s+(\S+)\s*=/.exec(t); if (/^(rate)?profile\s+\d+/.test(t)) sec = t; else if (/^#\s*master/.test(t)) sec = ''; return m ? `set ${sec} ${m[1]}` : t; }); };
+  const TA = tags(A1), TB = tags(B1);
   const n1 = A1.length, m1 = B1.length;
   if (n1 * m1 < 6e6) {
     const L = Array.from({ length: n1 + 1 }, () => new Uint16Array(m1 + 1));
-    for (let i = n1 - 1; i >= 0; i--) for (let j = m1 - 1; j >= 0; j--) L[i][j] = norm(A1[i]) === norm(B1[j]) ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+    for (let i = n1 - 1; i >= 0; i--) for (let j = m1 - 1; j >= 0; j--) L[i][j] = TA[i] === TB[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
     let i = 0, j = 0;
     while (i < n1 || j < m1) {
-      if (i < n1 && j < m1 && norm(A1[i]) === norm(B1[j])) { rowsA.push(A1[i++]); rowsB.push(B1[j++]); }
+      if (i < n1 && j < m1 && TA[i] === TB[j]) { rowsA.push(A1[i++]); rowsB.push(B1[j++]); }
       else if (j < m1 && (i === n1 || L[i][j + 1] >= L[i + 1][j])) { rowsA.push(null); rowsB.push(B1[j++]); }
       else { rowsA.push(A1[i++]); rowsB.push(null); }
     }
-  } else { rowsA.push(...A1); rowsB.push(...B1); }
+  } else { // too long for a full alignment: the proposed file only adds or edits lines, so walk both together
+    let i = 0, j = 0; const left = new Map(); TA.forEach(t => left.set(t, (left.get(t) || 0) + 1));
+    while (i < n1 || j < m1) {
+      if (i < n1 && j < m1 && TA[i] === TB[j]) { left.set(TA[i], left.get(TA[i]) - 1); rowsA.push(A1[i++]); rowsB.push(B1[j++]); }
+      else if (j < m1 && !(left.get(TB[j]) > 0)) { rowsA.push(null); rowsB.push(B1[j++]); }
+      else { if (i < n1) { left.set(TA[i], left.get(TA[i]) - 1); rowsA.push(A1[i++]); rowsB.push(null); } else { rowsA.push(null); rowsB.push(B1[j++]); } }
+    }
+  }
   const blank = '<div class="gap"> </div>';
-  $('#preCur').innerHTML = rowsA.map(l => l == null ? blank : lineHtml(l, 'cur')).join('');
-  $('#preNew').innerHTML = rowsB.map(l => l == null ? blank : lineHtml(l, 'new')).join('');
+  $('#preCur').innerHTML = rowsA.map((l, i) => l == null ? blank : lineHtml(l, 'cur', rowsB[i])).join('');
+  $('#preNew').innerHTML = rowsB.map((l, i) => l == null ? blank : lineHtml(l, 'new', rowsA[i])).join('');
   const first = $('#preNew .add'); if (first) { $('#preNew').scrollTop = $('#preCur').scrollTop = Math.max(0, first.offsetTop - 60); }
   $('#dlFull').disabled = !full; $('#dlFull').title = full ? '' : 'Ajoutez votre CLI pour obtenir le fichier complet';
   S.files = { changes, full };
@@ -787,8 +823,8 @@ async function save(name, data, stEl) {
   catch (e) { st.textContent = e.code === 'declined' ? 'Téléchargement annulé.' : 'Le téléchargement a échoué (' + (e.code || 'erreur') + '). Utilisez « Copier ».'; }
 }
 const fname = s => { const c = (S.parsed?.craft || S.dec?.header.craft || 'drone').replace(/[^\w-]+/g, '_'); return `tunetachevre_${c}_${S.v}_${s}.txt`; };
-$('#dlFull').addEventListener('click', () => S.files?.full && save(fname('complet'), S.files.full));
-$('#dlChg').addEventListener('click', () => S.files && save(fname('changements'), S.files.changes));
+$('#dlFull').addEventListener('click', () => S.files?.full && save(fname(`profil${targetProfile() + 1}_complet`), S.files.full));
+$('#dlChg').addEventListener('click', () => S.files && save(fname(`profil${targetProfile() + 1}_changements`), S.files.changes));
 function copyFallback(text) {
   const t = document.createElement('textarea'); t.value = text; t.setAttribute('readonly', ''); t.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
   document.body.appendChild(t); t.select(); let ok = false; try { ok = document.execCommand('copy'); } catch { } t.remove(); return ok;

@@ -474,7 +474,7 @@ function renderSummary() {
     kpi(om == null ? '–' : (om > 0 ? '+' : '') + fr(om, 0) + ' %', 'dépassement max roll/pitch', '', om != null && om > 35),
     kpi(tm == null ? '–' : fr(tm, 0) + ' ms', 'pour atteindre 50 % de la consigne'),
     kpi(fr(A.noise.filt, 1) + ' °/s', 'bruit gyro filtré > 80 Hz'),
-    kpi(fr(A.sat, 1) + ' %', 'du vol avec un moteur à 100 %', '', A.sat > 5),
+    kpi(fr(A.sat, 1) + ' %', 'du vol avec un moteur à 100 %', '', A.satLow > 5),
   ].join('');
   const h = S.dec.header;
   $('#meta').textContent = `${h.firmware || 'Firmware inconnu'} · log à ${fr(A.fs, 0)} Hz · ${fr(S.dec.frames, 0)} échantillons${A.hasRpm ? ' · eRPM présent' : ''}${A.vbat ? ` · batterie ${fr(A.vbat.start, 1)} V → ${fr(A.vbat.min, 1)} V` : ''}`;

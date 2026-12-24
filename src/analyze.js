@@ -190,16 +190,18 @@ const ANA = (() => {
       }
       if (ratios.length >= 2) {
         const med = x => x.slice().sort((p, q) => p - q)[Math.floor(x.length / 2)];
-        propwash = { drop: med(drops), cruise: med(drops) / med(ratios), events: ratios.length };
+        // two or three chops prove nothing (public flights read ×1 to ×40 on the same quad): at least 5, and the same finding in both halves of the flight
+        const h = ratios.length >> 1, sure = ratios.length >= 5 && Math.min(med(ratios.slice(0, h)), med(ratios.slice(h))) > 1.35;
+        propwash = { drop: med(drops), cruise: med(drops) / med(ratios), events: ratios.length, sure };
       }
     }
     // Saturation & motor noise
-    let sat = 0, tot = 0, mnoise = 0;
+    let sat = 0, satLow = 0, tot = 0, mnoise = 0; // satLow: a motor at 100 % while the throttle stick asks for less than 80 %, so the PID loop did it, not the pilot
     if (nm) {
       for (const [a0, b0] of active) for (let i = a0; i < b0; i++) {
         let any = false;
         for (let m = 0; m < nm; m++) if (mNorm(mot[m][i]) > 0.985) any = true;
-        if (thr[i] > 0.03) { tot++; if (any) sat++; }
+        if (thr[i] > 0.03) { tot++; if (any) { sat++; if (thr[i] < 0.8) satLow++; } }
       }
       for (let m = 0; m < nm; m++) { const pctM = Float32Array.from(mot[m], v => mNorm(v) * 100); mnoise += band(welch(pctM, fs, nfft, active), hf0, nyq); }
       mnoise /= nm;
@@ -240,7 +242,7 @@ const ANA = (() => {
     let vbat = null; if (has('vbatLatest')) { const v = d.vbatLatest; const st = pct(v.subarray(0, Math.max(10, Math.floor(N * 0.03))), 0.9) / 100; vbat = { start: st, min: pct(v, 0.01) / 100, cells: st > 2 ? Math.ceil(st / 4.35) : null }; }
     return {
       fs, nfft, duration: (t[N - 1] - t[0]) * 1e-6, frames: N, axes, noise, heat: { m: heat, c: hc, nb, df: fs / hn }, motorHz, idleHz,
-      resonance, harm, maxHz, osc, step, lag, propwash, sat: tot ? sat / tot * 100 : 0, mnoise, thrHist, thrMean, ag, vbat, activeRanges: active, shocks, cleanS, hasUnf: !!unf[0], hasRpm: has('eRPM[0]'), nm, desync, amps,
+      resonance, harm, maxHz, osc, step, lag, propwash, sat: tot ? sat / tot * 100 : 0, satLow: tot ? satLow / tot * 100 : 0, mnoise, thrHist, thrMean, ag, vbat, activeRanges: active, shocks, cleanS, hasUnf: !!unf[0], hasRpm: has('eRPM[0]'), nm, desync, amps,
     };
   }
 

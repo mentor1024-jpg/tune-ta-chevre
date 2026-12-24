@@ -407,6 +407,14 @@ const MODEL = (() => {
     const all = [T, ...halves.filter(Boolean)];
     const agree = (get, dead) => { const k = all.map(get), up = k.every(x => x > 1 + dead), dn = k.every(x => x < 1 - dead); return up ? Math.min(...k) : dn ? Math.max(...k) : 1; };
     const pick = { kp: [0, 1].map(a => agree(x => x.axes[a].kp, 0.04)), kd: [0, 1].map(a => agree(x => x.axes[a].kd, 0.06)), gk: agree(x => x.gk, 0.01), dk: agree(x => x.dk, 0.01), ffK: agree(x => x.ffK, 0.01) };
+    // Large overshoot on a loop with sound margins: the feedforward makes it (same quad, F 84 -> 168: 10 -> 31 %), so it is cut alone and P / D stay
+    const soundNow = T.axes.every(x => x.now.ms <= T.msT - T.relaxed + 0.1);
+    const stp = [0, 1].map(a => A.step && A.step[a]), ovBoth = s => s && s.ok ? Math.min(s.ovs, ...(s.ovsH || [])) : 0; // a response the two halves do not confirm proves nothing
+    for (const a of [0, 1]) if (!(stp[a] && stp[a].ok)) { pick.kp[a] = Math.min(1, pick.kp[a]); pick.kd[a] = Math.min(1, pick.kd[a]); }
+    if (Math.max(...stp.map(ovBoth)) > OV_OK) {
+      if (soundNow && Math.min(+flown.f_roll || 0, +flown.f_pitch || 0) >= 60) return T.at({ kp: [1, 1], kd: [1, 1], gk: 1, dk: 1, ffK: 0.8 });
+      pick.kp = pick.kp.map(k => Math.min(1, k)); // never more P on a response that already overshoots
+    }
     // a mix of cautious steps must not end up less stable than the search result it comes from, nor than today
     const worse = r => r.axes.some(x => (x.next.ms > x.now.ms * 1.02 && x.next.ms > r.msT) || (x.next.gm != null && x.next.gm < 5 && x.next.gm < (x.now.gm ?? 99)));
     for (const q of [pick, { ...pick, kp: pick.kp.map(k => Math.min(1, k)), kd: pick.kd.map(k => Math.max(1, k)) }]) { const r = T.at(q); if (!worse(r)) return r; }

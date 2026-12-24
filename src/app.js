@@ -44,6 +44,23 @@ function hwHint() {
   $('#hwNote').textContent = msg.join(' ');
 }
 hwHint();
+// Blue up/down arrows of the number fields; holding one repeats, "change" fires once on release
+for (const inp of document.querySelectorAll('.field input[type=number]')) {
+  const box = document.createElement('div'); box.className = 'spin'; box.setAttribute('aria-hidden', 'true');
+  for (const up of [true, false]) {
+    const b = document.createElement('button'); b.type = 'button'; b.tabIndex = -1;
+    b.innerHTML = `<svg viewBox="0 0 12 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${up ? 'M2 6l4-4 4 4' : 'M2 2l4 4 4-4'}"/></svg>`;
+    let timer = 0, before = null;
+    const step = () => { const v = inp.value; up ? inp.stepUp() : inp.stepDown(); if (inp.value !== v) inp.dispatchEvent(new Event('input', { bubbles: true })); };
+    const stop = () => { if (before === null) return; clearTimeout(timer); const changed = inp.value !== before; before = null; if (changed) inp.dispatchEvent(new Event('change', { bubbles: true })); };
+    const repeat = () => { step(); timer = setTimeout(repeat, 60); };
+    b.addEventListener('pointerdown', e => { if (e.button) return; e.preventDefault(); stop(); before = inp.value; step(); timer = setTimeout(repeat, 450); });
+    for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, stop);
+    b.addEventListener('contextmenu', e => e.preventDefault());
+    box.append(b);
+  }
+  inp.parentElement.append(box);
+}
 // ESC firmware fields
 const ESCF = { fw: '#escFw', version: '#escVer', target: '#escTarget', pwm: '#escPwm', amps: '#escAmps' };
 function escVersions() {

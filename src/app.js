@@ -737,6 +737,7 @@ function renderProfile(unknown) {
   const from = activeProfile(), to = targetProfile();
   const list = from > 2 ? [0, 1, 2, from] : [0, 1, 2]; // 2025.12+ has a 4th profile: offered only when it is the one in use
   $('#profSeg').innerHTML = list.map(n => `<button type="button" data-p="${n}" aria-pressed="${n === to}">Profil ${n + 1}</button>`).join('');
+  $('#profWarn').textContent = `Attention : le profil ${to + 1} sera écrasé par les réglages proposés.`;
   // only shown when the target holds settings the tool cannot reset
   const h = $('#profHint'); h.hidden = !unknown.length;
   h.textContent = unknown.length ? `À vérifier à la main dans le profil ${to + 1} : ${unknown.join(', ')}.` : '';

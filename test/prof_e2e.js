@@ -13,13 +13,14 @@ const three = SIM.DEMO_CLI.replace(/\nrateprofile 0/, '\nprofile 1\n\n# profile 
     await pg.click('#pasteBtn'); await pg.fill('#cliText', three); await pg.click('#run');
     await pg.waitForFunction(() => /terminée|rreur/.test(document.querySelector('#status').textContent));
     ok(await pg.textContent('#profSeg [aria-pressed=true]') === 'Profil 1', 'profil actif présélectionné');
-    ok(await pg.isHidden('#profHint'), 'pas de texte sous le choix du profil');
+    ok(await pg.isHidden('#profHint'), 'pas de ligne « à vérifier » sans raison');
     // the pane shows the chosen profile first, named as in Betaflight Configurator
     const top = () => pg.evaluate(() => { const p = document.querySelector('#preNew'), y = p.getBoundingClientRect().top; const d = [...p.children].find(e => e.dataset.label && e.getBoundingClientRect().top >= y - 1); return d && d.getBoundingClientRect().top - y < 40 ? d.textContent.trim() + ' | ' + d.dataset.label : 'rien en haut'; });
     ok(await top() === 'profile 0 | Profil 1 : reçoit les réglages', 'au départ, le CLI s\'ouvre sur le profil actif : ' + await top());
     for (const n of [2, 3, 1]) {
       await pg.click(`#profSeg [data-p="${n - 1}"]`);
       ok(await top() === `profile ${n - 1} | Profil ${n} : reçoit les réglages`, 'en haut du CLI : ' + await top());
+      ok(await pg.textContent('#profWarn') === `Attention : le profil ${n} sera écrasé par les réglages proposés.`, await pg.textContent('#profWarn'));
       ok(!(await pg.textContent('#preNew')).includes('reçoit'), 'le repère ne fait pas partie du CLI');
       for (const sel of ['#dlFull', '#dlChg']) {
         const [d] = await Promise.all([pg.waitForEvent('download'), pg.click(sel)]); const p = CLI.parse(fs.readFileSync(await d.path(), 'utf8'));

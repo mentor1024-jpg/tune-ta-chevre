@@ -216,6 +216,8 @@ td.new{font-weight:700;color:var(--acc)}
 .cat td{font-weight:700;font-size:13px;color:var(--mute);padding-top:20px}
 .side{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin-top:24px}
 @media(max-width:800px){.side{grid-template-columns:minmax(0,1fr)}}
+#dlStatus{overflow-wrap:anywhere}
+.prof{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin-top:32px}.prof p{flex-basis:100%;margin:0}
 .code{background:var(--card);border-radius:22px;overflow:hidden;display:flex;flex-direction:column}
 .code header{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--line);font-weight:600;font-size:15px}
 .code header span{margin-right:auto}
@@ -484,6 +486,11 @@ __ANALYTICS__
     <p class="eyebrow">Comparer</p>
     <h2>Actuel et proposé, côte à côte.</h2>
     <div class="cmp scroll"><table class="stack" id="cmpT"><thead><tr><th>Paramètre</th><th>Actuel</th><th>Proposé</th><th>Écart</th></tr></thead><tbody></tbody></table></div>
+    <div class="prof">
+      <b id="profLbl">Injecter sur le profil PID</b>
+      <div class="seg" id="profSeg" role="group" aria-labelledby="profLbl" aria-describedby="profHint"></div>
+      <p class="meta" id="profHint" aria-live="polite"></p>
+    </div>
     <div class="side">
       <div class="code"><header><span>CLI actuel</span><button class="mini" id="cpCur" type="button">Copier</button></header><pre id="preCur"></pre></div>
       <div class="code"><header><span>CLI proposé</span><button class="mini" id="cpNew" type="button">Copier</button></header><pre id="preNew"></pre></div>

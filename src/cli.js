@@ -167,14 +167,14 @@ const CLI = (() => {
 
   function parse(text) {
     const lines = text.replace(/\r/g, '').split('\n');
-    const res = { master: {}, profiles: {}, rates: {}, activeProfile: 0, activeRate: 0, version: null, board: '', craft: '', features: [], isDump: /^# dump/m.test(text), lines, otherFw: (/^#\s*(INAV|EmuFlight|Cleanflight|Rotorflight|Butterflight|Ardupilot)\b/im.exec(text) || [])[1] || null };
+    const res = { master: {}, profiles: {}, rates: {}, activeProfile: 0, activeRate: 0, seenProfiles: [], version: null, board: '', craft: '', features: [], isDump: /^# dump/m.test(text), lines, otherFw: (/^#\s*(INAV|EmuFlight|Cleanflight|Rotorflight|Butterflight|Ardupilot)\b/im.exec(text) || [])[1] || null };
     let sec = 'master', pi = 0, ri = 0;
     for (const raw of lines) {
       const l = raw.trim();
       let m;
       if ((m = /^#\s*Betaflight\s*\/\s*(\S+)\s*\(([^)]*)\)\s*([0-9.]+)/i.exec(l))) { res.version = m[3]; res.target = m[1]; }
       if ((m = /^board_name\s+(\S+)/.exec(l))) res.board = m[1];
-      if ((m = /^profile\s+(\d+)/.exec(l))) { sec = 'profile'; pi = +m[1]; res.activeProfile = pi; continue; }
+      if ((m = /^profile\s+(\d+)/.exec(l))) { sec = 'profile'; pi = +m[1]; res.activeProfile = pi; if (!res.seenProfiles.includes(pi)) res.seenProfiles.push(pi); continue; }
       if ((m = /^rateprofile\s+(\d+)/.exec(l))) { sec = 'rate'; ri = +m[1]; res.activeRate = ri; continue; }
       if (/^#\s*master/.test(l)) { sec = 'master'; continue; }
       if ((m = /^feature\s+(-?)(\S+)/.exec(l))) res.features.push((m[1] ? '-' : '') + m[2]);
@@ -220,13 +220,39 @@ const CLI = (() => {
     return out;
   }
 
+  // Same proposal, aimed at another PID profile (0-based). The tune was computed on top of the active profile, so the
+  // target must become "active profile + changes": its own differing values are replaced too, or two tunes would be mixed.
+  // cur: logical settings of the active profile (effective() or the log header).
+  // Returns the parsed config and change list to give to changesText/applyToFile, plus target settings that could not be reset.
+  const KEEP = /^(profile_name|auto_profile_cell_count)$/; // identity of the target profile, not part of a tune
+  function retarget(changes, p, v, cur, n) {
+    const from = p ? p.activeProfile : 0;
+    if (n === from) return { p, changes, unknown: [] };
+    const base = p || { profiles: {}, activeRate: 0, seenProfiles: [] };
+    const src = base.profiles[from] || {}, dst = base.profiles[n] || {}, known = base.seenProfiles.includes(n);
+    const named = o => { const r = {}; for (const k of Object.keys(defaults(v))) { const c = cliName(k, v); if (c && o[k] !== undefined && section(c, v) === 'profile') r[c] = toCli(k, o[k], v); } return r; };
+    const def = named(defaults(v)), want = {}, unknown = [];
+    if (known) { for (const k in dst) if (!(k in src) && !KEEP.test(k)) { if (k in def) want[k] = def[k]; else unknown.push(k); } }
+    else Object.assign(want, named(cur)); // target content unknown: write every tuning setting
+    for (const k in src) if (!KEEP.test(k)) want[k] = src[k];
+    const rest = [];
+    for (const c of changes) if (section(c.key, v) === 'profile') want[c.key] = c.to; else rest.push(c);
+    const list = [];
+    for (const k in want) {
+      const now = k in dst ? dst[k] : known ? def[k] : undefined;
+      if (now === undefined || String(now) !== String(want[k])) list.push({ key: k, from: now, to: want[k], sec: 'profile' });
+    }
+    return { p: { ...base, activeProfile: n }, changes: [...rest, ...list], unknown: unknown.filter(k => !(k in want)) };
+  }
+
   // Build a change list into CLI text
   function changesText(changes, p, v, meta) {
     const by = { master: [], profile: [], rate: [] };
-    for (const c of changes) by[section(c.key, v)].push(c);
+    for (const c of changes) by[c.sec || section(c.key, v)].push(c);
     const L = [];
     L.push(`# Tune ta chèvre — réglages proposés pour ${meta.versionLabel}`);
     L.push(`# ${meta.date} — ${meta.summary}`);
+    if (meta.profileNote) L.push(`# ${meta.profileNote}`);
     L.push('# Coller dans l\'onglet CLI de Betaflight Configurator, puis Entrée.');
     L.push('');
     L.push('batch start');
@@ -240,6 +266,8 @@ const CLI = (() => {
     return L.join('\n') + '\n';
   }
 
+  // Where to add lines at the end of a file: before "batch end" or "save", since nothing after "save" is read
+  const endOf = lines => { const at = lines.findIndex(l => /^(batch end|save)\s*$/.test(l.trim())); return at < 0 ? lines.length : at; };
   // Apply changes to the user's original file, keeping everything else intact
   function applyToFile(p, changes, v) {
     const lines = p.lines.slice();
@@ -270,7 +298,7 @@ const CLI = (() => {
     }
     const inserts = { master: [], profile: [], rate: [] };
     for (const c of changes) {
-      const s = section(c.key, v), r = ranges[s];
+      const s = c.sec || section(c.key, v), r = ranges[s];
       let done = false;
       if (r) for (let j = r[0]; j < r[1]; j++) {
         const m = /^set\s+(\S+)\s*=/.exec(lines[j].trim());
@@ -292,15 +320,20 @@ const CLI = (() => {
     }
     let out = lines;
     if (tail.length) {
-      let at = out.findIndex(l => /^batch end/.test(l.trim()));
-      if (at < 0) at = out.length;
-      out.splice(at, 0, ...tail);
+      out.splice(endOf(out), 0, ...tail);
+    }
+    // The file must leave the drone on the profile that received the tune ("restore original profile selection" at the end of a diff)
+    if (p.seenProfiles.length && parse(out.join('\n')).activeProfile !== p.activeProfile) {
+      let at = out.length - 1; while (!/^profile\s+\d+/.test(out[at].trim())) at--;
+      let c = at - 1; while (c > 0 && out[c].trim() === '') c--;
+      if (/^#\s*restore/.test(out[c].trim())) out[at] = `profile ${p.activeProfile}`;
+      else out.splice(endOf(out), 0, '', `profile ${p.activeProfile}`);
     }
     while (out.length && out[out.length - 1].trim() === '') out.pop();
     if (!out.some(l => l.trim() === 'save')) out.push('', 'save');
     return out.join('\n') + '\n';
   }
 
-  return { VERSIONS, ORDER, ge, isNew, isLegacy, hasSimplified, hasActual, cliName, range, adapt, defaults, dKeys, dmaxSlider, parse, versionId, versionNear, effective, section, changesText, applyToFile };
+  return { VERSIONS, ORDER, ge, isNew, isLegacy, hasSimplified, hasActual, cliName, range, adapt, defaults, dKeys, dmaxSlider, parse, versionId, versionNear, effective, section, retarget, changesText, applyToFile };
 })();
 if (typeof module !== 'undefined') module.exports = CLI;

@@ -341,6 +341,17 @@ const CLI = (() => {
     return out.join('\n') + '\n';
   }
 
-  return { VERSIONS, ORDER, ge, isNew, isLegacy, hasSimplified, hasActual, cliName, range, adapt, defaults, dKeys, dmaxSlider, parse, versionId, versionNear, effective, section, retarget, changesText, commands, applyToFile };
+  // How far the gyro lowpass cutoffs may be raised after one flight: back to Betaflight's own values when they are heavier than stock,
+  // otherwise 10 % at most, never above 700 Hz nor above what the log can show (half its rate: the noise let through could not be seen).
+  function gyroRoom(s, fsLog) {
+    const [now, stock] = +s.gyro_lpf2_static_hz ? [+s.gyro_lpf2_static_hz, 500] : +s.gyro_lpf1_dyn_max_hz && +s.gyro_lpf1_dyn_min_hz ? [+s.gyro_lpf1_dyn_max_hz, 500] : +s.gyro_lpf1_static_hz ? [+s.gyro_lpf1_static_hz, 250] : [0, 0];
+    if (!now) return 1;
+    if (now < stock) return stock / now;
+    return Math.max(1, Math.min(1.1, Math.min(stock * 1.4, (fsLog || 1000) / 2) / now));
+  }
+  // Tiny whoops spin small props fast: their gyro and D-term read about twice as noisy as a 5″ in perfect health (18 real whoop flights:
+  // D-term noise 9.6 in the median against 2.7), without heating the motors. Every noise limit is multiplied by these factors.
+  const noiseScale = cls => cls === 'whoop' ? { g: 1.4, d: 2, m: 1.6 } : { g: 1, d: 1, m: 1 };
+  return { gyroRoom, noiseScale, VERSIONS, ORDER, ge, isNew, isLegacy, hasSimplified, hasActual, cliName, range, adapt, defaults, dKeys, dmaxSlider, parse, versionId, versionNear, effective, section, retarget, changesText, commands, applyToFile };
 })();
 if (typeof module !== 'undefined') module.exports = CLI;

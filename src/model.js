@@ -106,7 +106,7 @@ const MODEL = (() => {
       const instr = (h[0][1] + h[1][1]) / Math.sqrt(zz * xx || 1); // instrument strength (correlation stick ↔ PID sum)
       const spread = Math.abs(g0 - g1) / Math.max(1e-9, Math.abs(g));
       const ok = g > 0 && g0 > 0 && g1 > 0 && spread < 0.6 && instr > 0.15 && n > fs * 4;
-      out.push({ g, spread, instr, n, ok });
+      out.push({ g, g0: g, gH: ok ? [g0, g1] : null, spread, instr, n, ok });
     }
     return out;
   }
@@ -227,7 +227,7 @@ const MODEL = (() => {
       const M = calOk ? { ...M0[a], g: Math.max(M0[a].g, cal[a].g), tau: cal[a].tau } : { ...M0[a], tau: mot.src === 'erpm' ? Math.max(0.0003, mot.tau - 0.0005) : mot.tau };
       return { ...x, ...M, cal: cal ? cal[a] : null, calOk, loop: loop(M, cs[a], fsPid, thr), ok: true };
     });
-    return { mot, axes, fsPid, thr };
+    return { mot, axes, fsPid, thr, cls };
   }
 
   // ---------- controller / filter description from a settings map (header raw or CLI names)
@@ -373,6 +373,8 @@ const MODEL = (() => {
 
   // ---------- 3. one-shot tuner
   const PM_T = { race: 45, freestyle: 50, cine: 58, lr: 55 }, OV_T = { race: 1.08, freestyle: 1.06, cine: 1.04, lr: 1.05 }, MS_T = { race: 2.1, freestyle: 1.9, cine: 1.7, lr: 1.75 };
+  // Overshoot read on real flights (stock tunes, feedforward included): about 25 % in the median. Below OV_OK it says nothing about the tune.
+  const OV_REF = 1.25, OV_OK = 1.35;
   // filter set with all gyro (or D-term) lowpass cutoffs scaled by k
   function scaleF(s, gk, dk) {
     const o = { ...s }, sc = (key, k, lo, hi) => { if (+o[key] > 0) o[key] = clamp(Math.round(o[key] * k / 5) * 5, lo, hi); };
@@ -395,20 +397,33 @@ const MODEL = (() => {
   // model), at least 6 dB of gain margin, ≤ 10 % feedback overshoot and the D-term / motor noise within budget.
   function tune(ID, flown, v, A, style, caps) {
     if (!ID || !ID.axes || !ID.axes[0] || !ID.axes[0].ok || !ID.axes[1] || !ID.axes[1].ok) return null;
-    for (const extra of [0, 0.15, 0.3, 0.5, 0.8]) { const r = tune1(ID, flown, v, A, style, extra, caps); if (r) return { ...r, relaxed: extra }; }
-    return null;
+    const solve = I => { for (const extra of [0, 0.15, 0.3, 0.5, 0.8]) { const r = tune1(I, flown, v, A, style, extra, caps); if (r) return { ...r, relaxed: extra }; } return null; };
+    const T = solve(ID); if (!T || T.keep) return T;
+    // The same quad flown twice must get the same advice: the search is run again with the authority read on each half of the flight,
+    // and a gain moves only when the three answers agree on the direction, by the smallest of the three steps.
+    const halves = [0, 1].map(h => solve({ ...ID, axes: ID.axes.map((x, a) => x && a < 2 && x.gH ? { ...x, g: x.g * clamp(x.gH[h] / x.g0, 0.7, 1.4) } : x) }));
+    // a half without any solution is only passed over when the measured response confirms on its own that the tune is off
+    if (halves.some(x => !x) && !(T.ovsNow > OV_OK)) return null;
+    const all = [T, ...halves.filter(Boolean)];
+    const agree = (get, dead) => { const k = all.map(get), up = k.every(x => x > 1 + dead), dn = k.every(x => x < 1 - dead); return up ? Math.min(...k) : dn ? Math.max(...k) : 1; };
+    const pick = { kp: [0, 1].map(a => agree(x => x.axes[a].kp, 0.04)), kd: [0, 1].map(a => agree(x => x.axes[a].kd, 0.06)), gk: agree(x => x.gk, 0.01), dk: agree(x => x.dk, 0.01), ffK: agree(x => x.ffK, 0.01) };
+    // a mix of cautious steps must not end up less stable than the search result it comes from, nor than today
+    const worse = r => r.axes.some(x => (x.next.ms > x.now.ms * 1.02 && x.next.ms > r.msT) || (x.next.gm != null && x.next.gm < 5 && x.next.gm < (x.now.gm ?? 99)));
+    for (const q of [pick, { ...pick, kp: pick.kp.map(k => Math.min(1, k)), kd: pick.kd.map(k => Math.max(1, k)) }]) { const r = T.at(q); if (!worse(r)) return r; }
+    return T.at({ kp: [1, 1], kd: [1, 1], gk: 1, dk: 1, ffK: 1 });
   }
   function tune1(ID, flown, v, A, style, extra, caps) {
-    const fsPid = ID.fsPid, thr = ID.thr, msT = (MS_T[style] || 1.9) + extra, ovT = OV_T[style] || 1.08, gmT = 6, ax2 = [0, 1];
+    const fsPid = ID.fsPid, thr = ID.thr, msT = (MS_T[style] || 1.9) + extra, ovT = (OV_T[style] || 1.08) + OV_REF - 1.06, gmT = 6, ax2 = [0, 1];
     const c0 = ax2.map(a => controller(flown, a, thr, v));
     const ndCur = ax2.map(a => predNoise(A.axes[a].sd, A.fs, fsPid, c0[a], c0[a], 1, true));
     const nfCur = ax2.map(a => predNoise(A.axes[a].sf, A.fs, fsPid, c0[a], c0[a], 1, false));
     const mnCur = A.mnoise || null;
     const ndAvg0 = ndCur[0] != null && ndCur[1] != null ? (ndCur[0] + ndCur[1]) / 2 : null;
-    const mnCap = mnCur != null ? clamp(mnCur * 1.1, 1.0, 2.0) : null;
+    const nz = typeof CLI !== 'undefined' ? CLI.noiseScale(ID.cls) : { g: 1, d: 1, m: 1 };
+    const mnCap = mnCur != null ? clamp(mnCur * 1.1, 1.0, 2.0 * nz.m) : null;
     // noise budgets: may grow 10 % on a clean drone; a noisy one (same class limits as the rules: D ≥ 6, gyro ≥ 1.6) must get cleaner
-    const ndCap = ndAvg0 != null ? (ndAvg0 >= 6 ? Math.max(5.5, ndAvg0 * 0.85) : Math.min(Math.max(ndAvg0 * 1.1, 4), 6)) : null;
-    const nfAvg0 = nfCur[0] != null ? (nfCur[0] + nfCur[1]) / 2 : null, nfCap = nfAvg0 != null ? (nfAvg0 >= 1.6 ? Math.max(1.5, nfAvg0 * 0.85) : Math.max(nfAvg0 * 1.1, 1.6)) : null;
+    const ndCap = ndAvg0 != null ? (ndAvg0 >= 6 * nz.d ? Math.max(5.5 * nz.d, ndAvg0 * 0.85) : Math.min(Math.max(ndAvg0 * 1.1, 4 * nz.d), 6 * nz.d)) : null;
+    const nfAvg0 = nfCur[0] != null ? (nfCur[0] + nfCur[1]) / 2 : null, nfCap = nfAvg0 != null ? (nfAvg0 >= 1.6 * nz.g ? Math.max(1.5 * nz.g, nfAvg0 * 0.85) : Math.max(nfAvg0 * 1.1, 1.6 * nz.g)) : null;
     // One flight moves the tune by a bounded step: the model is good at telling the direction, not at vouching for a gain cut in half
     const trust = ID.axes[0].calOk && ID.mot.src === 'erpm' ? [0.8, 1.3] : ID.mot.src === 'erpm' ? [0.85, 1.2] : [0.9, 1.15];
     // robust: the limits must also hold if the drone has 20 % more authority and 0.25 ms more delay than measured
@@ -426,7 +441,7 @@ const MODEL = (() => {
       const st = step(ID.axes[a], c, fsPid, thr, { rcHz: 0, amp: 1, relaxAmp: 100 });
       if (!(st.ovs <= 1.25) || st.t50 == null) return null;
       const sf = step(ID.axes[a], c, fsPid, thr, { rcHz: 0, amp: 1, relaxAmp: 100, ff: true, ffHz: 1000 });
-      if (meas[a] == null) return { L, st, ovPen: 40 * Math.max(0, st.ovs - ovT), tff: sf.t50 };
+      if (meas[a] == null) return { L, st, ovPen: 40 * Math.max(0, st.ovs - (OV_T[style] || 1.08)), tff: sf.t50 };
       // on simulated reflights the overshoot grew ~2× more than predicted: count rises with that factor.
       // Feedforward is the other lever on overshoot: take the best FF scale (0.6–1, interpolated) for this P/D
       const d1 = sf.ovs - ffNow[a], d6 = ffOv(a, c, 0.8) - ffNow[a], adj = d => d > 0 ? 2 * d : d;
@@ -453,7 +468,8 @@ const MODEL = (() => {
     };
     // cutoffs the filter sliders can really reach from where they are (caps from app.js), or the margins would be computed on filters the drone never gets
     const lim = (caps && caps.g) || [0, 9], limD = (caps && caps.d) || [0, 9];
-    const GF = [0.85, 1, 1.2].filter(k => k === 1 || (k >= lim[0] && k <= lim[1])), DF = [0.85, 1, 1.15].filter(k => k === 1 || (k >= limD[0] && k <= limD[1]));
+    const room = typeof CLI !== 'undefined' ? CLI.gyroRoom(flown, A.fs) : 1.1;
+    const GF = [0.85, 1, 1.1, 1.2].filter(k => k === 1 || (k >= lim[0] && k <= Math.min(lim[1], room + 0.001))), DF = [0.85, 1, 1.15].filter(k => k === 1 || (k >= limD[0] && k <= limD[1]));
     let best = null;
     for (const gk of GF) for (const dk of DF) {
       const fl2 = scaleF(flown, gk, dk), cB = ax2.map(a => controller(fl2, a, thr, v));
@@ -479,15 +495,25 @@ const MODEL = (() => {
       return { kp: p.kp, kd: p.kd, now: { ...L0, ovs: s0.ovs, t50: s0.t50, y: s0.y }, next: { ...p.L, ovs: p.st.ovs, t50: p.st.t50, y: p.st.y } };
     });
     // Already sound (margins, overshoot, noise within limits) and hardly faster with the best found: leave the tune alone
-    const now = axes.map(x => x.now), ov0 = Math.max(0, ...meas.filter(x => x != null)), noisy = (ndAvg0 != null && ndAvg0 >= 10) || (nfAvg0 != null && nfAvg0 >= 1.6) || (mnCur != null && mnCur > 2);
-    const keep = now.every(n => n.ms <= msT + 0.05 && (n.gm == null || n.gm >= gmT - 0.5)) && ov0 <= Math.max(1.1, ovT + 0.03) && !noisy && axes.every(x => x.next.t50 > x.now.t50 * 0.88);
-    if (keep) return { axes: axes.map(x => ({ kp: 1, kd: 1, now: x.now, next: x.now })), keep, ffK: 1, ovsNow: ov0 || null, ovsNext: ov0 || null, gk: 1, dk: 1, msT, fsPid, trust, robust: { g: 1.2, tauMs: dTau * 1000 }, calibrated: !!ID.axes[0].calOk, noise: { ndCur: ndAvg0, nd: ndAvg0, mnCur, mn: mnCur, nfCur: nfAvg0, nf: nfAvg0, ndCap, mnCap } };
+    const now = axes.map(x => x.now), ov0 = Math.max(0, ...meas.filter(x => x != null)), noisy = (ndAvg0 != null && ndAvg0 >= 10 * nz.d) || (nfAvg0 != null && nfAvg0 >= 1.6 * nz.g) || (mnCur != null && mnCur > 2 * nz.m);
+    const keep = now.every(n => n.ms <= msT + 0.05 && (n.gm == null || n.gm >= gmT - 0.5)) && ov0 <= OV_OK && !noisy && axes.every(x => x.next.t50 > x.now.t50 * 0.8);
+    if (keep) return { axes: axes.map(x => ({ kp: 1, kd: 1, now: x.now, next: x.now })), keep, ffK: 1, ovsNow: ov0 || null, ovsNext: ov0 || null, gk: 1, dk: 1, msT, ovT, fsPid, trust, robust: { g: 1.2, tauMs: dTau * 1000 }, calibrated: !!ID.axes[0].calOk, noise: { ndCur: ndAvg0, nd: ndAvg0, mnCur, mn: mnCur, nfCur: nfAvg0, nf: nfAvg0, ndCap, mnCap } };
     // feedforward: keep the predicted measured overshoot under the style target (6 % freestyle, margin under the 8–10 % pilots accept), a 10 % FF cut must buy at least 1.5 % overshoot
     const predOv = k => Math.max(...ax2.map(a => { if (meas[a] == null) return 1; const d = ffOv(a, best.per[a].c, k) - ffNow[a]; return meas[a] + (d > 0 ? 2 * d : d); }));
     let ffK = 1, ffCost = Infinity;
     for (const k of [1, 0.9, 0.8]) { const cst = Math.max(0, predOv(k) - ovT) + 0.15 * (1 - k); if (cst < ffCost - 1e-9) { ffCost = cst; ffK = k; } }
     const ovsNow = meas.every(x => x == null) ? null : Math.max(...meas.filter(x => x != null)), ovsNext = ovsNow == null ? null : predOv(ffK);
-    return { axes, ffK, ovsNow, ovsNext, gk: best.gk, dk: best.dk, msT, fsPid, trust, robust: { g: 1.2, tauMs: dTau * 1000 }, calibrated: !!ID.axes[0].calOk, noise: { ndCur: ndAvg0, nd: best.nd, mnCur, mn: best.mn, nfCur: nfAvg0, nf: best.nf, ndCap, mnCap } };
+    // the same report for any other set of multipliers (used once the halves of the flight have been compared)
+    const at = q => {
+      const fl2 = scaleF(flown, q.gk, q.dk), cs = ax2.map(a => { const c = controller(fl2, a, thr, v); return { ...c, P: c0[a].P * q.kp[a], I: c0[a].I * q.kp[a], D: c0[a].D * q.kd[a], Dpk: c0[a].Dpk * q.kd[a] }; });
+      const nd = ndAvg0 != null ? ax2.reduce((t, a) => t + predNoise(A.axes[a].sd, A.fs, fsPid, c0[a], cs[a], q.kd[a], true), 0) / 2 : null;
+      const nf = nfAvg0 != null ? ax2.reduce((t, a) => t + predNoise(A.axes[a].sf, A.fs, fsPid, c0[a], cs[a], 1, false), 0) / 2 : null;
+      const ov = ovsNow == null ? null : Math.max(...ax2.map(a => { if (meas[a] == null) return 1; const d = ffOv(a, cs[a], q.ffK) - ffNow[a]; return meas[a] + (d > 0 ? 2 * d : d); }));
+      const A2 = ax2.map(a => { const L = loop(ID.axes[a], cs[a], fsPid, thr), s1 = step(ID.axes[a], cs[a], fsPid, thr, { rcHz: 0, amp: 1, relaxAmp: 100 }); return { kp: q.kp[a], kd: q.kd[a], now: axes[a].now, next: { ...L, ovs: s1.ovs, t50: s1.t50, y: s1.y } }; });
+      const same = q.gk === 1 && q.dk === 1 && q.ffK === 1 && A2.every(x => x.kp === 1 && x.kd === 1);
+      return { axes: A2, keep: same, ffK: q.ffK, ovsNow, ovsNext: ov, gk: q.gk, dk: q.dk, msT, ovT, fsPid, trust, robust: { g: 1.2, tauMs: dTau * 1000 }, calibrated: !!ID.axes[0].calOk, noise: { ndCur: ndAvg0, nd, mnCur, mn: mnCur != null && ndAvg0 && nd != null ? mnCur * nd / ndAvg0 : null, nfCur: nfAvg0, nf, ndCap, mnCap } };
+    };
+    return { ...at({ kp: axes.map(x => x.kp), kd: axes.map(x => x.kd), gk: best.gk, dk: best.dk, ffK }), at };
   }
 
   return { tune, scaleF, predNoise, identify, wienerStep, flownFromHeader, motorLag, authority, calibrate, openLoopAt, sens, controller, loop, step, lpfAt, lpfResp, gyroF, dF, cm, cabs, PS, IS, DS, FS_ };

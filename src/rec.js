@@ -15,6 +15,10 @@ const REC = (() => {
     cine: { label: 'Cinématique', relax: 10, smooth: 50, ffMul: 0.75, lagT: 6, rates: { rc: 12, sr: 45, ex: 35, yrc: 10, ysr: 30, yex: 30 } },
     lr: { label: 'Long range', relax: 10, smooth: 40, ffMul: 0.9, lagT: 4, rates: { rc: 12, sr: 50, ex: 30, yrc: 12, ysr: 40, yex: 25 } },
   };
+  // 5 to 95 % range of the settings shared by pilots (206 different CLIs with RPM filter): D-term lowpass 1 minimum, peak D / P.
+  // They describe common use, not quality: a proposal never leaves them, and a tune far outside is brought back.
+  const RANGE = { whoop: { dlp: [75, 105], dp: [0.6, 1.3] }, other: { dlp: [63, 112], dp: [0.6, 1.2] } };
+  const OV_HI = 1.35; // overshoot (feedforward included) above which the tune itself is suspect: stock tunes read about 25 % on real flights
   const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
   const r5 = x => Math.round(x / 5) * 5;
   const f1 = x => (Math.round(x * 10) / 10).toLocaleString('fr-FR');
@@ -123,22 +127,29 @@ const REC = (() => {
 
     // ---------- Measurements
     const stp = A ? A.step : [null, null, null];
-    const ovs = stp.map(s => s ? s.ovs : null), t50 = stp.map(s => s ? s.t50 : null);
+    const RG = RANGE[size] || RANGE.other;
+    // both halves of the flight must say the same thing: the milder of the two decides
+    const ovs = stp.map(s => s ? (s.ovsH && s.ok ? (Math.min(...s.ovsH) > OV_HI ? s.ovs : Math.min(s.ovs, OV_HI)) : s.ovs) : null), t50 = stp.map(s => s ? s.t50 : null);
     const nf = A ? A.noise.filt : null, nd = A ? A.noise.dterm : null, nu = A ? A.noise.unf : null;
-    const gyroCls = nf == null ? null : nf < 0.7 ? 0 : nf < 1.6 ? 1 : nf < 3 ? 2 : 3;
-    const dCls = nd == null ? null : nd < 2 ? 0 : nd < 6 ? 1 : nd < 10 ? 2 : 3;
-    const hotRisk = A && (dCls >= 2 || A.mnoise > 2);
+    const NZ = CLI.noiseScale(size), mLim = 2 * NZ.m;
+    const cls4 = (x, a, b, c) => x == null ? null : x < a ? 0 : x < b ? 1 : x < c ? 2 : 3;
+    const gyroCls = cls4(nf == null ? null : nf / NZ.g, 0.7, 1.6, 3), dCls = cls4(nd == null ? null : nd / NZ.d, 2, 6, 10);
+    const hotRisk = A && (dCls >= 2 || A.mnoise > mLim);
     // A PID change needs a trustworthy step response: real stick movements and two halves of the flight that agree
     const stepOk = stp.map(s => !!(s && s.ok)), pidOk = stepOk[0] || stepOk[1];
-    // D far above P (Betaflight ships ≈ 0.9): a drifted tune, each axis is brought back towards 1 whatever the step says
+    // D far above P (Betaflight ships ≈ 0.9) is a drifted tune only when something measured goes with it: a D-term filter heavier than
+    // anything pilots fly, a noisy D-term or a large overshoot. Some quads fly well with a high D / P, those are left alone.
     const ratioDP = AX.map(ax => { const k = CLI.dKeys(v, ax), pv = +cur[`p_${ax}`] || 0; return pv ? Math.max(+cur[k.peak] || 0, +cur[k.base] || 0) / pv : 0; });
-    const drift = [0, 1].map(a => ratioDP[a] > 1.5 ? clamp(Math.sqrt(ratioDP[a]), 1.05, 1.4) : 1);
+    const dHz = +cur.dterm_lpf1_dyn_min_hz || +cur.dterm_lpf1_static_hz || 0, sick = a => (dHz > 0 && dHz < RG.dlp[0] * 0.85) || (dCls != null && dCls >= 2) || (stepOk[a] && ovs[a] > OV_HI);
+    const drift = [0, 1].map(a => ratioDP[a] > 1.5 && sick(a) ? clamp(Math.sqrt(ratioDP[a]), 1.05, 1.4) : 1);
     if (A && A.shocks && A.shocks.length) notes.push(`${A.shocks.length} choc${A.shocks.length > 1 ? 's' : ''} ou à-coup${A.shocks.length > 1 ? 's' : ''} détecté${A.shocks.length > 1 ? 's' : ''} dans le vol : ces passages sont exclus des mesures, sinon ils seraient pris pour du bruit.`);
+    if (drift[0] > 1 || drift[1] > 1) notes.push('Ce réglage a dérivé loin de ce que volent les autres pilotes (D trop fort par rapport au P). Si vous avez une sauvegarde du réglage d’origine du drone, la remettre est le point de départ le plus sûr.');
     if (A && !pidOk && drift[0] === 1 && drift[1] === 1) notes.push('PID conservés : ce vol contient trop peu de mouvements de manche nets en roll et en pitch pour juger la réponse. Refaites un log d’au moins 30 s avec des virages francs et quelques flips ou rolls, sans toucher d’obstacle.');
 
     // the model describes a healthy linear loop: a visible oscillation or saturated motors are outside it → classic rules
     const oscBig = (A && A.osc || []).some(o => o && o.db >= 10), satBig = A && A.sat > 5;
-    const modelTune = model && model.tune && pidOk && !oscBig && !satBig && drift[0] === 1 && drift[1] === 1 ? model.tune : null;
+    const noD = [0, 1].some(a => ratioDP[a] > 0 && ratioDP[a] < 0.4 && stepOk[a] && ovs[a] > 1.1); // almost no D: the rules rebalance P and D
+    const modelTune = model && model.tune && !noD && pidOk && !oscBig && !satBig && drift[0] === 1 && drift[1] === 1 ? model.tune : null;
 
     // ---------- 1. RPM filter / bidirectional DShot
     if (!bidir && !(escFw && escFw.id === 'blheli_s')) {
@@ -197,21 +208,22 @@ const REC = (() => {
     // ---------- 3. Gyro & D-term lowpass (sliders)
     if (A) {
       const gm0 = +cur.simplified_gyro_filter_multiplier || 100;
-      const gf = [1.5, 1.25, 1.0, 0.8][gyroCls] * (bidir ? 1 : 0.9);
+      const gf = [1.5, 1.0, 1.0, 0.8][gyroCls] * (bidir ? 1 : 0.9);
       let gm;
       const MT = modelTune;
       // Each lowpass step down adds delay, and delay is paid in stability: never below 80 % with the RPM filter, and never on a loop that already overshoots
       const floorF = bidir ? 80 : 60, ovsMax = Math.max(0, ...[0, 1].map(a => stepOk[a] ? ovs[a] : 0));
       const filt = (m0, f, noise, budget, extra) => {
         if (m0 < 100 && noise * extra < budget) { // heavier than stock without the noise to justify it: back up as far as the budget allows
-          for (let m = 100; m > m0; m -= 5) if (noise * extra * Math.pow(m / m0, 1.5) <= budget && (A.mnoise || 0) * extra * Math.pow(m / m0, 1.5) <= 2) return m;
+          for (let m = 100; m > m0; m -= 5) if (noise * extra * Math.pow(m / m0, 1.5) <= budget && (A.mnoise || 0) * extra * Math.pow(m / m0, 1.5) <= mLim) return m;
           return m0;
         }
         const m = r5(m0 * f); if (f >= 1) return m;
-        return ovsMax > 1.1 || m0 <= floorF ? m0 : Math.max(m, floorF);
+        return ovsMax >= OV_HI || m0 <= floorF ? m0 : Math.max(m, floorF);
       };
-      gm = filt(gm0, hotRisk ? Math.min(gf, 1) : gf, nf, 1.6, 1);
+      gm = filt(gm0, hotRisk ? Math.min(gf, 1) : gf, nf, 1.6 * NZ.g, 1);
       if (MT && gm0 >= 80) gm = clamp(r5(gm0 * MT.gk), 50, 200);
+      if (gm > gm0) gm = Math.max(gm0, Math.min(gm, Math.floor(gm0 * CLI.gyroRoom(cur, A.fs) / 5 + 1e-6) * 5));
       const gyroTxt = ['très propre', 'propre', 'moyen', 'bruyant'][gyroCls];
       const gch = String(cur.simplified_gyro_filter).toUpperCase() === 'OFF'
         ? (() => { const o = {}; const k = gm / gm0; for (const key of ['gyro_lpf1_dyn_min_hz', 'gyro_lpf1_dyn_max_hz', 'gyro_lpf1_static_hz', 'gyro_lpf2_static_hz']) if (+cur[key]) o[key] = clamp(Math.round(cur[key] * k / 5) * 5, 50, 1000); return o; })()
@@ -222,8 +234,12 @@ const REC = (() => {
       if (MT) items[items.length - 1].why += ` Modèle du drone : le compromis bruit / retard le plus rapide est obtenu avec les passe-bas gyro ×${f1(MT.gk)} (bruit gyro filtré prévu ${f1(MT.noise.nf)} °/s).`;
       const dm0 = +cur.simplified_dterm_filter_multiplier || 100;
       let dfac = [1.2, 1.0, 1.0, 0.8][dCls]; // class 2 (6–10) is common on healthy quads: no extra delay for it unless it reaches the motors
-      if (A.mnoise > 2) dfac = Math.min(dfac, 0.9);
-      const dm = MT && dm0 >= 80 ? clamp(r5(dm0 * MT.dk), 50, 150) : clamp(filt(dm0, dfac, nd, 6, 1 / Math.max(drift[0], drift[1])), 50, 150);
+      if (A.mnoise > mLim) dfac = Math.min(dfac, 0.9);
+      let dm = MT && dm0 >= 80 ? clamp(r5(dm0 * MT.dk), 50, 150) : clamp(filt(dm0, dfac, nd, 6 * NZ.d, 1 / Math.max(drift[0], drift[1])), 50, 150);
+      { // stay within the cutoffs pilots really use for this size, or move back towards them
+        const hz = +cur.dterm_lpf1_dyn_min_hz || +cur.dterm_lpf1_static_hz;
+        if (hz) { const lo = Math.ceil(dm0 * Math.min(1, RG.dlp[0] / hz) / 5 - 1e-6) * 5, hi = Math.floor(dm0 * Math.max(1, RG.dlp[1] / hz) / 5 + 1e-6) * 5; dm = clamp(dm, Math.min(lo, dm0), Math.max(hi, dm0)); }
+      }
       const dch = String(cur.simplified_dterm_filter).toUpperCase() === 'OFF'
         ? (() => { const o = {}; const k = dm / dm0; for (const key of ['dterm_lpf1_dyn_min_hz', 'dterm_lpf1_dyn_max_hz', 'dterm_lpf1_static_hz', 'dterm_lpf2_static_hz']) if (+cur[key]) o[key] = clamp(Math.round(cur[key] * k / 5) * 5, 40, 500); return o; })()
         : { simplified_dterm_filter_multiplier: dm, ...dtermFilters(cur, dm) };
@@ -252,7 +268,7 @@ const REC = (() => {
         pidWhy.push(`${ax} : modèle mesuré (autorité ${Math.round(model.id.axes[a].g)} °/s² par unité PID, moteurs ${Math.round(model.id.mot.fm)} Hz, retard ${f1(model.id.axes[a].tau * 1000)} ms). Aujourd’hui : bande passante ${Math.round(n.fc)} Hz, pic de sensibilité ${f1(n.ms)} (marge de phase ${Math.round(n.pm)}°). Proposé : P ${pct(x.kp)}, D ${pct(x.kd)} → ${Math.round(q.fc)} Hz, pic ${f1(q.ms)} (limite ${f1(MT.msT)} en ${St.label.toLowerCase()}), réponse à 50 % en ${f1(q.t50)} ms au lieu de ${f1(n.t50)} ms sans feedforward`);
       }
       // Feedforward: the model predicts how the measured overshoot (with FF) moves with the new P/D
-      if (MT.ffK < 0.999) { fac.ffCut = MT.ffK; pidWhy.push(`dépassement mesuré ${Math.round((MT.ovsNow - 1) * 100)} % ; avec les nouveaux P et D le modèle le prévoit à ${Math.round((MT.ovsNext - 1) * 100)} % avec feedforward −${Math.round((1 - MT.ffK) * 100)} % (cible ≤ ${Math.round(((({ race: 1.08, freestyle: 1.06, cine: 1.04, lr: 1.05 })[style] || 1.06) - 1) * 100)} %)`); }
+      if (MT.ffK < 0.999) { fac.ffCut = MT.ffK; pidWhy.push(`dépassement mesuré ${Math.round((MT.ovsNow - 1) * 100)} % ; avec les nouveaux P et D le modèle le prévoit à ${Math.round((MT.ovsNext - 1) * 100)} % avec feedforward −${Math.round((1 - MT.ffK) * 100)} % (cible ≤ ${Math.round((MT.ovT - 1) * 100)} %)`); }
       else if (MT.ovsNext != null) pidWhy.push(`dépassement prévu avec le feedforward actuel : ${Math.max(0, Math.round((MT.ovsNext - 1) * 100))} % (mesuré ${Math.max(0, Math.round((MT.ovsNow - 1) * 100))} %)`);
     }
     const lowDP = a => ratioDP[a] > 0 && ratioDP[a] < 0.55, heavyF = +cur.simplified_dterm_filter_multiplier < 80 || +cur.simplified_gyro_filter_multiplier < 80;
@@ -268,8 +284,9 @@ const REC = (() => {
         // I far above P and a slow tail: the overshoot is the I-term finishing a job P should have done
         const ip = (+cur[`i_${AX[a]}`] || 0) / (+cur[`p_${AX[a]}`] || 1);
         if (ip > 2.5 && stp[a].t90 > stp[a].t50 * 3) { fac.P[a] *= 1.2; lowP = true; pidWhy.push(`${AX[a]} : la réponse traîne (${Math.round(stp[a].t50)} ms pour 50 %, ${Math.round(stp[a].t90)} ms pour 90 %) et le I est très au-dessus du P : c'est le I qui finit le travail → P +20 %`); continue; }
-        if (o > 1.1) {
-          const k = clamp(1 + (o - 1.04) * 1.6, 1.05, 1.3);
+        // a D below 0.4 × P is under anything pilots fly: there an ordinary overshoot is already a symptom
+        if (o > OV_HI || (ratioDP[a] > 0 && ratioDP[a] < 0.4 && o > 1.1)) {
+          const k = clamp(1 + (o - 1.25) * 1.6, 1.05, 1.3);
           // never more D on a noisy D-term or on a D already at the level of P: the extra delay and noise would make the next flight worse
           // feedforward first: it is the usual source of overshoot on stick moves, and cutting it costs no stability
           if (ffFirst) pidWhy.push(`${AX[a]} : dépassement ${Math.round((o - 1) * 100)} % avec un feedforward fort → on baisse d'abord le feedforward, P et D conservés`);
@@ -280,7 +297,7 @@ const REC = (() => {
               const kp = clamp(Math.sqrt(0.8 / Math.max(ratio, 0.1)), 1.1, 1.6);
               fac.P[a] /= Math.sqrt(kp); fac.D[a] *= kp;
               pidWhy.push(`${AX[a]} : dépassement de ${Math.round((o - 1) * 100)} % avec un D très bas par rapport au P (D/P = ${f1(ratio)}, environ 0,9 par défaut) → P −${Math.round((1 - 1 / Math.sqrt(kp)) * 100)} % et D +${Math.round((kp - 1) * 100)} %`);
-            } else { fac.D[a] *= kd; pidWhy.push(`${AX[a]} : dépassement de ${Math.round((o - 1) * 100)} % (cible 0–8 %) → D +${Math.round((kd - 1) * 100)} %`); }
+            } else { fac.D[a] *= kd; pidWhy.push(`${AX[a]} : dépassement de ${Math.round((o - 1) * 100)} % (habituel : 10 à 30 %) → D +${Math.round((kd - 1) * 100)} %`); }
           }
         } else if (o < 1.02 && t50[a] && t50[a] > S.t50 * 1.1) {
           fac.D[a] *= 0.9; pidWhy.push(`${AX[a]} : réponse sur-amortie (pas de dépassement, ${Math.round(t50[a])} ms pour 50 %) → D −10 %`);
@@ -309,11 +326,16 @@ const REC = (() => {
       else if (lag != null && !(MT && MF)) { 
         // feedforward shortens the lag but adds overshoot: only when the response has room for it
         const om = Math.max(...[0, 1].filter(a => stepOk[a]).map(a => ovs[a]), 0);
-        if (!pidOk || drift[0] > 1 || drift[1] > 1) ffk = ffStyle; else if (lowP || sluggish) ffk = ffStyle; else if (om > 1.1) ffk *= ffFirst ? 0.8 : 0.9; else if (lag > lagT + 3 && om < 1.06) ffk *= 1.1; else if (lag < 3) ffk *= 0.9; }
+        if (!pidOk || drift[0] > 1 || drift[1] > 1) ffk = ffStyle; else if (lowP || sluggish) ffk = ffStyle; else if (om > OV_HI) ffk *= ffFirst ? 0.8 : 0.9; else if (lag > lagT + 3 && om < 1.06) ffk *= 1.1; else if (lag < 3) ffk *= 0.9; }
       fac.F = [ffk, ffk, ffStyle]; // lag and overshoot were measured on roll and pitch only
       if (lag != null) pidWhy.push(`retard gyro / consigne ${f1(lag)} ms (cible ≤ ${lagT} ms en ${St.label.toLowerCase()}) → feedforward ${ffk > 1.001 ? '+' + Math.round((ffk - 1) * 100) + ' %' : ffk < 0.999 ? '−' + Math.round((1 - ffk) * 100) + ' %' : 'inchangé'}`);
       // Propwash → more dynamic D
-      if (A.propwash && A.propwash.drop > A.propwash.cruise * 1.35 && dCls < 2 && Math.max(ratioDP[0], ratioDP[1]) < 1.2) { fac.dmaxGain = 1.25; pidWhy.push(`propwash : erreur 20–90 Hz ×${f1(A.propwash.drop / A.propwash.cruise)} lors des coupures de gaz → plus de D dynamique`); }
+      if (A.propwash && A.propwash.drop > A.propwash.cruise * 1.35 && dCls < 2 && Math.max(ratioDP[0], ratioDP[1]) < 1.05) { fac.dmaxGain = 1.25; pidWhy.push(`propwash : erreur 20–90 Hz ×${f1(A.propwash.drop / A.propwash.cruise)} lors des coupures de gaz → plus de D dynamique`); }
+    }
+    // D / P stays within what pilots fly on this size: a proposal never leaves the range, nor moves further out of it
+    for (const a of [0, 1]) if (ratioDP[a] && drift[a] === 1) {
+      const r0 = ratioDP[a], r1 = r0 * fac.D[a] / fac.P[a], lo = Math.min(RG.dp[0], r0), hi = Math.max(RG.dp[1], r0);
+      if (r1 < lo || r1 > hi) fac.D[a] *= clamp(r1, lo, hi) / r1;
     }
     {
       let sl = {}, pids = {};
@@ -430,9 +452,15 @@ const REC = (() => {
       const G = guard(items, cur, v, A, model);
       for (const it of G.dropped) { it.on = false; it.why += ' Désactivé : combiné au reste, ce changement réduirait la marge de stabilité par rapport à votre réglage actuel.'; }
     }
+    // What the score must see besides the curves: how close the tune flies to instability, and a D / P gone astray
+    S.nz = NZ;
+    if (A) {
+      const ms = model && model.id ? [0, 1].map(a => { const x = model.id.axes[a]; return x && x.ok && x.loop ? x.loop.ms : null; }).filter(x => x != null) : [];
+      S.risk = (ms.length ? Math.min(20, Math.max(0, Math.max(...ms) - 2.1) * 20) : 0) + (drift[0] > 1 || drift[1] > 1 ? 20 : 0);
+    }
     // ---------- Notes
     if (A && A.sat > 5) notes.push(`Moteurs à 100 % pendant ${f1(A.sat)} % du vol : hélices trop agressives, batterie faible ou PID trop élevés.`);
-    if (A && A.mnoise > 2) notes.push('Sorties moteur bruyantes : touchez les moteurs après 1 minute de vol. Trop chauds à tenir 5 s = revenir au filtrage précédent.');
+    if (A && A.mnoise > mLim) notes.push('Sorties moteur bruyantes : touchez les moteurs après 1 minute de vol. Trop chauds à tenir 5 s = revenir au filtrage précédent.');
     if (A && A.vbat && A.vbat.min && A.vbat.start) { const cells = H.cells || A.vbat.cells; if (cells >= 1 && A.vbat.min / cells < 3.3) notes.push(`Tension minimale ${f1(A.vbat.min)} V (${f1(A.vbat.min / cells)} V/élément) : la batterie s'effondre en charge, cela fausse le tune à haut régime.`); }
     // ---------- Version: names, ranges and availability of each setting on the selected Betaflight
     for (const it of items) {
@@ -471,18 +499,19 @@ const REC = (() => {
   }
 
   // How far the lowpass sliders can still move from the current settings (multiplier range used by build)
-  function filterCaps(cur) {
+  function filterCaps(cur, A) {
     const g = +cur.simplified_gyro_filter_multiplier || 100, d = +cur.simplified_dterm_filter_multiplier || 100, on = k => String(cur[k]).toUpperCase() !== 'OFF';
-    return { g: on('simplified_gyro_filter') ? [80 / g, 200 / g] : null, d: on('simplified_dterm_filter') ? [80 / d, 150 / d] : null };
+    const room = CLI.gyroRoom(cur, A && A.fs);
+    return { g: on('simplified_gyro_filter') ? [80 / g, Math.min(200 / g, room)] : [0, room], d: on('simplified_dterm_filter') ? [80 / d, 150 / d] : null };
   }
 
   // Health score 0..100 from analysis
   function score(A, S) {
     if (!A) return null;
-    let s = 100; const why = [];
-    for (const a of [0, 1]) { const st = A.step[a]; if (!st) continue; const o = Math.max(0, st.ovs - 1.08); s -= Math.min(15, o * 100); if (st.t50) s -= Math.min(10, Math.max(0, st.t50 - S.t50) * 0.8); }
-    s -= Math.min(15, Math.max(0, A.noise.filt - 1) * 6);
-    if (A.noise.dterm != null) s -= Math.min(15, Math.max(0, A.noise.dterm - 3) * 2);
+    let s = 100 - (S.risk || 0); const nz = S.nz || { g: 1, d: 1 };
+    for (const a of [0, 1]) { const st = A.step[a]; if (!st) continue; const o = Math.max(0, st.ovs - OV_HI); s -= Math.min(15, o * 100); if (st.t50) s -= Math.min(10, Math.max(0, st.t50 - S.t50) * 0.8); }
+    s -= Math.min(15, Math.max(0, A.noise.filt / nz.g - 1) * 6);
+    if (A.noise.dterm != null) s -= Math.min(15, Math.max(0, A.noise.dterm / nz.d - 3) * 2);
     s -= Math.min(10, A.sat);
     if (A.propwash) s -= Math.min(10, Math.max(0, A.propwash.drop / A.propwash.cruise - 1.2) * 12);
     return Math.round(clamp(s, 0, 100));

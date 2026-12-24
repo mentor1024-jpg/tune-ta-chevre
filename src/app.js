@@ -737,13 +737,9 @@ function renderProfile(unknown) {
   const from = activeProfile(), to = targetProfile();
   const list = from > 2 ? [0, 1, 2, from] : [0, 1, 2]; // 2025.12+ has a 4th profile: offered only when it is the one in use
   $('#profSeg').innerHTML = list.map(n => `<button type="button" data-p="${n}" aria-pressed="${n === to}">Profil ${n + 1}</button>`).join('');
-  const src = S.parsed ? `le profil ${from + 1}, actif dans votre CLI` : 'le profil 1 (sans CLI, on suppose que vous volez dessus)';
-  let t = to === from ? `Les réglages modifient ${src}.`
-    : `Le profil ${to + 1} devient une copie du profil ${from + 1} avec les réglages proposés : son contenu actuel est remplacé, le profil ${from + 1} garde ses PIDs. Le drone sera sur le profil ${to + 1} après l'injection.`;
-  t += ' Les filtres gyro, les réglages moteurs et les rates ne dépendent pas du profil PID : ils changent quel que soit votre choix.';
-  t += ` Le CLI compte à partir de 0 : le profil ${to + 1} s'y écrit « profile ${to} ».`;
-  if (unknown.length) t += ` À vérifier à la main dans le profil ${to + 1} : ${unknown.join(', ')}.`;
-  $('#profHint').textContent = t;
+  // only shown when the target holds settings the tool cannot reset
+  const h = $('#profHint'); h.hidden = !unknown.length;
+  h.textContent = unknown.length ? `À vérifier à la main dans le profil ${to + 1} : ${unknown.join(', ')}.` : '';
 }
 $('#profSeg').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;

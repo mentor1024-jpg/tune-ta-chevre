@@ -13,6 +13,7 @@ const three = SIM.DEMO_CLI.replace(/\nrateprofile 0/, '\nprofile 1\n\n# profile 
     await pg.click('#pasteBtn'); await pg.fill('#cliText', three); await pg.click('#run');
     await pg.waitForFunction(() => /terminée|rreur/.test(document.querySelector('#status').textContent));
     ok(await pg.textContent('#profSeg [aria-pressed=true]') === 'Profil 1', 'profil actif présélectionné');
+    ok(await pg.isHidden('#profHint'), 'pas de texte sous le choix du profil');
     for (const n of [2, 3, 1]) {
       await pg.click(`#profSeg [data-p="${n - 1}"]`);
       for (const sel of ['#dlFull', '#dlChg']) {

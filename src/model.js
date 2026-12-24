@@ -393,12 +393,12 @@ const MODEL = (() => {
   // Search: for each gyro / D-term filter scaling, the P and D multipliers that give the fastest feedback step (t50)
   // with the sensitivity peak Ms under the style's limit (Ms is the bump the gyro spectrum shows, which calibrated the
   // model), at least 6 dB of gain margin, ≤ 10 % feedback overshoot and the D-term / motor noise within budget.
-  function tune(ID, flown, v, A, style) {
+  function tune(ID, flown, v, A, style, caps) {
     if (!ID || !ID.axes || !ID.axes[0] || !ID.axes[0].ok || !ID.axes[1] || !ID.axes[1].ok) return null;
-    for (const extra of [0, 0.15, 0.3]) { const r = tune1(ID, flown, v, A, style, extra); if (r) return { ...r, relaxed: extra }; }
+    for (const extra of [0, 0.15, 0.3, 0.5, 0.8]) { const r = tune1(ID, flown, v, A, style, extra, caps); if (r) return { ...r, relaxed: extra }; }
     return null;
   }
-  function tune1(ID, flown, v, A, style, extra) {
+  function tune1(ID, flown, v, A, style, extra, caps) {
     const fsPid = ID.fsPid, thr = ID.thr, msT = (MS_T[style] || 1.9) + extra, ovT = OV_T[style] || 1.08, gmT = 6, ax2 = [0, 1];
     const c0 = ax2.map(a => controller(flown, a, thr, v));
     const ndCur = ax2.map(a => predNoise(A.axes[a].sd, A.fs, fsPid, c0[a], c0[a], 1, true));
@@ -407,12 +407,12 @@ const MODEL = (() => {
     const ndAvg0 = ndCur[0] != null && ndCur[1] != null ? (ndCur[0] + ndCur[1]) / 2 : null;
     const mnCap = mnCur != null ? clamp(mnCur * 1.1, 1.0, 2.0) : null;
     // noise budgets: may grow 10 % on a clean drone; a noisy one (same class limits as the rules: D ≥ 6, gyro ≥ 1.6) must get cleaner
-    const ndCap = ndAvg0 != null ? (ndAvg0 >= 6 ? Math.max(5.5, ndAvg0 * 0.75) : Math.min(Math.max(ndAvg0 * 1.1, 4), 6)) : null;
-    const nfAvg0 = nfCur[0] != null ? (nfCur[0] + nfCur[1]) / 2 : null, nfCap = nfAvg0 != null ? (nfAvg0 >= 1.6 ? Math.max(1.5, nfAvg0 * 0.75) : Math.max(nfAvg0 * 1.1, 1.6)) : null;
-    const trust = ID.axes[0].calOk && ID.mot.src === 'erpm' ? [0.6, 1.7] : ID.mot.src === 'erpm' ? [0.7, 1.3] : [0.8, 1.2];
+    const ndCap = ndAvg0 != null ? (ndAvg0 >= 6 ? Math.max(5.5, ndAvg0 * 0.85) : Math.min(Math.max(ndAvg0 * 1.1, 4), 6)) : null;
+    const nfAvg0 = nfCur[0] != null ? (nfCur[0] + nfCur[1]) / 2 : null, nfCap = nfAvg0 != null ? (nfAvg0 >= 1.6 ? Math.max(1.5, nfAvg0 * 0.85) : Math.max(nfAvg0 * 1.1, 1.6)) : null;
+    // One flight moves the tune by a bounded step: the model is good at telling the direction, not at vouching for a gain cut in half
+    const trust = ID.axes[0].calOk && ID.mot.src === 'erpm' ? [0.8, 1.3] : ID.mot.src === 'erpm' ? [0.85, 1.2] : [0.9, 1.15];
     // robust: the limits must also hold if the drone has 20 % more authority and 0.25 ms more delay than measured
-    // lowering D is the low-risk direction (less noise, cooler motors) and a too-high D often hides the right P: allow it further
-    const kdLo = ID.mot.src === 'erpm' ? 0.5 : 0.7;
+    const kdLo = ID.mot.src === 'erpm' ? 0.75 : 0.85;
     const dTau = ID.axes[0].calOk ? 0.00025 : 0.0005, worst = ID.axes.map(M => M && { ...M, g: M.g * 1.2, tau: M.tau + dTau });
     // measured step (with FF) moves by what the model predicts: offset by today's measured overshoot
     const ffOv = (a, c, k) => step(ID.axes[a], { ...c, F: c.F * k }, fsPid, thr, { rcHz: 0, amp: 1, relaxAmp: 100, ff: true, ffHz: 1000 }).ovs;
@@ -429,15 +429,15 @@ const MODEL = (() => {
       if (meas[a] == null) return { L, st, ovPen: 40 * Math.max(0, st.ovs - ovT), tff: sf.t50 };
       // on simulated reflights the overshoot grew ~2× more than predicted: count rises with that factor.
       // Feedforward is the other lever on overshoot: take the best FF scale (0.6–1, interpolated) for this P/D
-      const d1 = sf.ovs - ffNow[a], d6 = ffOv(a, c, 0.6) - ffNow[a], adj = d => d > 0 ? 2 * d : d;
+      const d1 = sf.ovs - ffNow[a], d6 = ffOv(a, c, 0.8) - ffNow[a], adj = d => d > 0 ? 2 * d : d;
       let ovPen = Infinity;
-      for (const k of [1, 0.9, 0.8, 0.7, 0.6]) ovPen = Math.min(ovPen, 40 * Math.max(0, meas[a] + adj(d1 + (d6 - d1) * (1 - k) / 0.4) - ovT) + 6 * (1 - k));
+      for (const k of [1, 0.9, 0.8]) ovPen = Math.min(ovPen, 40 * Math.max(0, meas[a] + adj(d1 + (d6 - d1) * (1 - k) / 0.2) - ovT) + 6 * (1 - k));
       return { L, st, ovPen, tff: sf.t50 };
     };
     const search = (a, cBase, kdMax) => {
       let bA = null;
       // a D far below P (defaults ≈ 0.6–0.9 × P) may need more than the trust region to reach a sane ratio
-      const kdHi = Math.min(kdMax, Math.max(trust[1], c0[a].D > 0 ? Math.min(5, 0.5 * c0[a].P / c0[a].D) : trust[1]));
+      const kdHi = Math.min(kdMax, Math.max(trust[1], c0[a].D > 0 ? Math.min(2.5, 0.5 * c0[a].P / c0[a].D) : trust[1]));
       const tryK = (kp, kd) => {
         if (kp < trust[0] || kp > trust[1] || kd < kdLo || kd > kdHi) return;
         const c = { ...cBase, P: c0[a].P * kp, I: c0[a].I * kp, D: c0[a].D * kd, Dpk: c0[a].Dpk * kd };
@@ -451,7 +451,9 @@ const MODEL = (() => {
       if (bA) bA.nd = predNoise(A.axes[a].sd, A.fs, fsPid, c0[a], bA.c, bA.kd, true);
       return bA;
     };
-    const GF = [0.6, 0.7, 0.85, 1, 1.2, 1.4], DF = [0.7, 0.85, 1, 1.15];
+    // cutoffs the filter sliders can really reach from where they are (caps from app.js), or the margins would be computed on filters the drone never gets
+    const lim = (caps && caps.g) || [0, 9], limD = (caps && caps.d) || [0, 9];
+    const GF = [0.85, 1, 1.2].filter(k => k === 1 || (k >= lim[0] && k <= lim[1])), DF = [0.85, 1, 1.15].filter(k => k === 1 || (k >= limD[0] && k <= limD[1]));
     let best = null;
     for (const gk of GF) for (const dk of DF) {
       const fl2 = scaleF(flown, gk, dk), cB = ax2.map(a => controller(fl2, a, thr, v));
@@ -476,10 +478,14 @@ const MODEL = (() => {
       const L0 = loop(ID.axes[a], c0[a], fsPid, thr), s0 = step(ID.axes[a], c0[a], fsPid, thr, { rcHz: 0, amp: 1, relaxAmp: 100 }), p = best.per[a];
       return { kp: p.kp, kd: p.kd, now: { ...L0, ovs: s0.ovs, t50: s0.t50, y: s0.y }, next: { ...p.L, ovs: p.st.ovs, t50: p.st.t50, y: p.st.y } };
     });
+    // Already sound (margins, overshoot, noise within limits) and hardly faster with the best found: leave the tune alone
+    const now = axes.map(x => x.now), ov0 = Math.max(0, ...meas.filter(x => x != null)), noisy = (ndAvg0 != null && ndAvg0 >= 10) || (nfAvg0 != null && nfAvg0 >= 1.6) || (mnCur != null && mnCur > 2);
+    const keep = now.every(n => n.ms <= msT + 0.05 && (n.gm == null || n.gm >= gmT - 0.5)) && ov0 <= Math.max(1.1, ovT + 0.03) && !noisy && axes.every(x => x.next.t50 > x.now.t50 * 0.88);
+    if (keep) return { axes: axes.map(x => ({ kp: 1, kd: 1, now: x.now, next: x.now })), keep, ffK: 1, ovsNow: ov0 || null, ovsNext: ov0 || null, gk: 1, dk: 1, msT, fsPid, trust, robust: { g: 1.2, tauMs: dTau * 1000 }, calibrated: !!ID.axes[0].calOk, noise: { ndCur: ndAvg0, nd: ndAvg0, mnCur, mn: mnCur, nfCur: nfAvg0, nf: nfAvg0, ndCap, mnCap } };
     // feedforward: keep the predicted measured overshoot under the style target (6 % freestyle, margin under the 8–10 % pilots accept), a 10 % FF cut must buy at least 1.5 % overshoot
     const predOv = k => Math.max(...ax2.map(a => { if (meas[a] == null) return 1; const d = ffOv(a, best.per[a].c, k) - ffNow[a]; return meas[a] + (d > 0 ? 2 * d : d); }));
     let ffK = 1, ffCost = Infinity;
-    for (const k of [1, 0.9, 0.8, 0.7, 0.6]) { const cst = Math.max(0, predOv(k) - ovT) + 0.15 * (1 - k); if (cst < ffCost - 1e-9) { ffCost = cst; ffK = k; } }
+    for (const k of [1, 0.9, 0.8]) { const cst = Math.max(0, predOv(k) - ovT) + 0.15 * (1 - k); if (cst < ffCost - 1e-9) { ffCost = cst; ffK = k; } }
     const ovsNow = meas.every(x => x == null) ? null : Math.max(...meas.filter(x => x != null)), ovsNext = ovsNow == null ? null : predOv(ffK);
     return { axes, ffK, ovsNow, ovsNext, gk: best.gk, dk: best.dk, msT, fsPid, trust, robust: { g: 1.2, tauMs: dTau * 1000 }, calibrated: !!ID.axes[0].calOk, noise: { ndCur: ndAvg0, nd: best.nd, mnCur, mn: best.mn, nfCur: nfAvg0, nf: best.nf, ndCap, mnCap } };
   }

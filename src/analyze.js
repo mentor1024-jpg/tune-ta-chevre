@@ -69,6 +69,11 @@ const ANA = (() => {
     // Exclude ground time: keep where throttle > 3% (or motors spinning)
     const active = []; { let s = -1; for (let i = 0; i < N; i++) { const on = thr[i] > 0.03 || (nm && mNorm(mot[0][i]) > 0.06); if (on && s < 0) s = i; if ((!on || i === N - 1) && s >= 0) { if (i - s > fs * 0.5) active.push([s, i]); s = -1; } } }
     if (!active.length) active.push([0, N]);
+    // Every measurement below uses the calm part of the flight only: a wall hit or a crash holds more noise power than a whole
+    // battery of clean flight, and would read as a noisy gyro, a noisy D-term and saturated motors.
+    const flown = active.map(r => r.slice()), shocks = findShocks(sp, gyro, fs, flown);
+    { const cl = cleanRanges(flown, shocks, fs); active.length = 0; active.push(...cl); }
+    const cleanS = active.reduce((q, [a, b]) => q + b - a, 0) / fs;
     const nfft = fs > 3000 ? 2048 : fs > 1500 ? 1024 : 512;
     onStep && onStep('Spectres de bruit');
     const axes = ['Roll', 'Pitch', 'Yaw'].map((name, a) => {
@@ -191,7 +196,7 @@ const ANA = (() => {
     // Saturation & motor noise
     let sat = 0, tot = 0, mnoise = 0;
     if (nm) {
-      for (let i = 1; i < N - 1; i++) {
+      for (const [a0, b0] of active) for (let i = a0; i < b0; i++) {
         let any = false;
         for (let m = 0; m < nm; m++) if (mNorm(mot[m][i]) > 0.985) any = true;
         if (thr[i] > 0.03) { tot++; if (any) sat++; }
@@ -206,7 +211,7 @@ const ANA = (() => {
     let ag = null;
     if (sp[0]) {
       let ePunch = 0, np = 0, eAll = 0, na = 0; const L = Math.floor(fs * 0.1);
-      for (let i = L; i < N; i += 2) {
+      for (const [a0, b0] of active) for (let i = a0 + L; i < b0; i += 2) {
         const e = Math.abs(sp[0][i] - gyro[0][i]) + Math.abs(sp[1][i] - gyro[1][i]);
         if (thr[i] - thr[i - L] > 0.25) { ePunch += e; np++; } else { eAll += e; na++; }
       }
@@ -217,7 +222,7 @@ const ANA = (() => {
     let desync = null;
     if (has('eRPM[0]') && nm >= 3) {
       const ev = [], minRun = Math.max(2, Math.round(fs * 0.02)), run = new Int32Array(nm), st = new Float64Array(nm);
-      for (const [a0, b0] of active) {
+      for (const [a0, b0] of flown) {
         run.fill(0);
         for (let i = a0; i < b0; i++) {
           for (let m = 0; m < nm; m++) {
@@ -235,8 +240,53 @@ const ANA = (() => {
     let vbat = null; if (has('vbatLatest')) { const v = d.vbatLatest; const st = pct(v.subarray(0, Math.max(10, Math.floor(N * 0.03))), 0.9) / 100; vbat = { start: st, min: pct(v, 0.01) / 100, cells: st > 2 ? Math.ceil(st / 4.35) : null }; }
     return {
       fs, nfft, duration: (t[N - 1] - t[0]) * 1e-6, frames: N, axes, noise, heat: { m: heat, c: hc, nb, df: fs / hn }, motorHz, idleHz,
-      resonance, harm, maxHz, osc, step, lag, propwash, sat: tot ? sat / tot * 100 : 0, mnoise, thrHist, thrMean, ag, vbat, activeRanges: active, hasUnf: !!unf[0], hasRpm: has('eRPM[0]'), nm, desync, amps,
+      resonance, harm, maxHz, osc, step, lag, propwash, sat: tot ? sat / tot * 100 : 0, mnoise, thrHist, thrMean, ag, vbat, activeRanges: active, shocks, cleanS, hasUnf: !!unf[0], hasRpm: has('eRPM[0]'), nm, desync, amps,
     };
+  }
+
+  // Impacts: the gyro leaves the setpoint by far more than the stick movement around it can explain.
+  // Lighter contacts show as a burst of vibration, 20 ms long, far above the second before and after it (a punch-out lasts longer).
+  // Returns [start, end] sample ranges, end including the time the drone needs to settle.
+  function findShocks(sp, gy, fs, ranges) {
+    if (!sp[0] || !sp[1]) return [];
+    const W = Math.round(fs * 0.15), out = []; let total = 0, bad = 0;
+    const H = Math.max(4, Math.round(fs * 0.02)), hp = [0, 1].map(a => bandpass(gy[a], fs, 60, fs * 0.45));
+    for (const [a0, b0] of ranges) {
+      total += b0 - a0;
+      const n = Math.floor((b0 - a0) / H), env = new Float32Array(n), burst = new Uint8Array(n);
+      for (let j = 0; j < n; j++) { let e = 0; for (let i = a0 + j * H; i < a0 + (j + 1) * H; i++) e += hp[0][i] * hp[0][i] + hp[1][i] * hp[1][i]; env[j] = Math.sqrt(e / H / 2); }
+      for (let j = 0; j < n; j++) if (env[j] > 5) burst[j] = env[j] > 14 * median(env.subarray(Math.max(0, j - 50), Math.min(n, j + 51))) ? 1 : 0;
+      const lim = [0, 1].map(a => slidingMax(sp[a], a0, b0, W));
+      for (let i = a0; i < b0; i++) {
+        if (!burst[Math.min(n - 1, Math.floor((i - a0) / H))] && ![0, 1].some(a => Math.abs(sp[a][i] - gy[a][i]) > 150 + 0.6 * lim[a][i - a0])) continue;
+        const s = Math.max(a0, i - Math.round(fs * 0.15)), e = Math.min(b0, i + Math.round(fs * 0.6)), l = out[out.length - 1];
+        if (l && s <= l[1] && l[0] >= a0) l[1] = e; else out.push([s, e]);
+      }
+    }
+    for (const [s, e] of out) bad += e - s;
+    // errors all along the flight are not impacts but a drone that does not hold: keep them in the measurements
+    return bad > total * 0.25 ? [] : out;
+  }
+  // max of |x| over ±W samples, for each sample of [a0, b0)
+  function slidingMax(x, a0, b0, W) {
+    const n = b0 - a0, o = new Float32Array(n), q = new Int32Array(n + 1); let h = 0, t = 0;
+    for (let i = 0; i < n + W; i++) {
+      if (i < n) { const v = Math.abs(x[a0 + i]); while (t > h && Math.abs(x[a0 + q[t - 1]]) <= v) t--; q[t++] = i; }
+      const c = i - W; if (c < 0) continue;
+      while (h < t - 1 && q[h] < c - W) h++;
+      o[c] = Math.abs(x[a0 + q[h]]);
+    }
+    return o;
+  }
+  // Flight ranges without the impacts, nor the first and last second (take-off, landing); the whole flight if nothing else is left
+  function cleanRanges(ranges, shocks, fs) {
+    const R = [], edge = Math.round(fs);
+    for (const [a0, b0] of ranges) {
+      let s = b0 - a0 > fs * 5 ? a0 + edge : a0; const end = b0 - a0 > fs * 5 ? b0 - edge : b0;
+      for (const [x, y] of shocks) { if (y <= s || x >= end) continue; if (x - s > fs) R.push([s, x]); s = Math.max(s, y); }
+      if (end - s > fs * 0.5) R.push([s, end]);
+    }
+    return R.length ? R : ranges;
   }
 
   function bandpass(x, fs, f0, f1) {
@@ -254,7 +304,7 @@ const ANA = (() => {
   function stepResponse(sp, gy, fs, active) {
     const L = Math.round(fs * 1.0), nfft = 1 << Math.ceil(Math.log2(L * 2)), R = Math.round(fs * 0.5);
     const tw = Float64Array.from({ length: L }, (_, i) => { const a = 0.25, x = i / (L - 1); return x < a / 2 ? 0.5 * (1 + Math.cos(2 * Math.PI / a * (x - a / 2))) : x > 1 - a / 2 ? 0.5 * (1 + Math.cos(2 * Math.PI / a * (x - 1 + a / 2))) : 1; });
-    const acc = new Float64Array(R), accHi = new Float64Array(R); let n = 0, nHi = 0;
+    const acc = new Float64Array(R), accHi = new Float64Array(R), half = [new Float64Array(R), new Float64Array(R)], nh = [0, 0]; let n = 0, nHi = 0, nMove = 0;
     const xr = new Float64Array(nfft), xi = new Float64Array(nfft), yr = new Float64Array(nfft), yi = new Float64Array(nfft);
     const segs = [];
     for (const [a0, b0] of active) for (let s = a0; s + L <= b0; s += Math.floor(L / 8)) segs.push(s);
@@ -281,6 +331,8 @@ const ANA = (() => {
       if (!(fin > 0.5 && fin < 1.5)) continue;
       for (let i = 0; i < R; i++) acc[i] += stp[i];
       n++;
+      { const q = Math.floor(s / (fs * 3)) % 2; for (let i = 0; i < R; i++) half[q][i] += stp[i]; nh[q]++; }
+      if (mx > 100) nMove++;
       if (mx > 300) { for (let i = 0; i < R; i++) accHi[i] += stp[i]; nHi++; }
     }
     if (n < 3) return null;
@@ -290,7 +342,11 @@ const ANA = (() => {
     // rise times are measured on the curve normalised by its final value
     let t50 = null; for (let i = 0; i < y.length; i++) if (y[i] >= 0.5 * fin) { t50 = tms[i]; break; }
     let t90 = null; for (let i = 0; i < y.length; i++) if (y[i] >= 0.9 * fin) { t90 = tms[i]; break; }
-    return { t: tms, y, peak: pk, tPeak: tpk, t50, t90, final: fin, ovs: pk / fin, n, hi: nHi > 2 ? Array.from(accHi, v => v / nHi) : null };
+    // Can this curve drive a PID change? It needs real stick movements, and two halves of the flight that agree.
+    const ovOf = (h, c) => { let p = 0, f = 0, m = 0; for (let i = 0; i < R; i++) { const v = h[i] / c; if (i / fs < 0.25) p = Math.max(p, v); if (i >= Math.floor(R * 0.3)) { f += v; m++; } } return p / (f / m); };
+    const spread = nh[0] && nh[1] ? Math.abs(ovOf(half[0], nh[0]) - ovOf(half[1], nh[1])) : null;
+    const ok = nMove >= 12 && spread != null && spread < 0.1;
+    return { t: tms, y, peak: pk, tPeak: tpk, t50, t90, final: fin, ovs: pk / fin, n, nMove, spread, ok, hi: nHi > 2 ? Array.from(accHi, v => v / nHi) : null };
   }
 
   // Tracking delay: lag that best aligns the rates of change of setpoint and gyro (5 ms smoothing),

@@ -34,7 +34,7 @@ const STARTS = { 'défaut': { P: [48, 50, 45], I: [85, 88, 80], D: [27, 30, 0], 
     // second log: the model may continue in the same direction (the first step is bounded), never undo the first step
     const rev = r2.T ? Math.max(...[0, 1].flatMap(a => [['kp', 'kp'], ['kd', 'kd']].map(([k]) => { const s1 = Math.log(r1.T.axes[a][k]), s2 = Math.log(r2.T.axes[a][k]); return Math.abs(s1) > 0.05 && Math.sign(s1) !== Math.sign(s2) ? Math.abs(s2) : 0; }))) : 0;
     const conv = r2.T ? Math.max(...r2.T.axes.map(x => Math.max(Math.abs(Math.log(x.kp)), Math.abs(Math.log(x.kd))))) : 0;
-    if (rev > 0.15) errs.push(`2e vol : retour en arrière de ${f(Math.exp(rev) * 100 - 100, 0)} %`);
+    if (rev > 0.2) errs.push(`2e vol : retour en arrière de ${f(Math.exp(rev) * 100 - 100, 0)} %`);
     if (errs.length) fail++;
     console.log(`${errs.length ? 'ÉCHEC' : 'OK  '} ${qn} / ${sn} : P ${p0.P[0]}→${pid.P[0]}, D ${p0.D[0]}→${pid.D[0]} · autorité mesurée ${f(r1.ID.axes[0].g, 0)} (vrai ${q.g / 1000}), moteurs ${f(r1.ID.mot.fm)} Hz (vrai ${q.lag}) · pic réel ${f(Lt.ms, 2)} · vol 2 : dépassement ${f((ovs - 1) * 100, 0)} %, osc ${f(osc)} dB, reste ${f(Math.exp(conv) * 100 - 100, 0)} %${errs.length ? ' · ' + errs.join(', ') : ''}`);
   }

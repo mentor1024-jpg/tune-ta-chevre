@@ -119,6 +119,7 @@ async function addFiles(list, fromUsb) {
 }
 // New files never start the analysis: the pilot clicks "Chèvre-moi ce vol !"
 function filesReady(keepMsg) {
+  injCancel();
   document.querySelectorAll('[data-res]').forEach(e => e.classList.add('hidden'));
   if (!keepMsg) status('Fichiers prêts. Cliquez sur « Chèvre-moi ce vol ! » pour lancer l\'analyse.');
 }
@@ -167,12 +168,12 @@ window.addEventListener('drop', e => { if (!dz.contains(e.target)) { e.preventDe
 $('#xBbl').addEventListener('click', () => { S.bbl = null; S.segs = []; S.logVer = S.logFw = S.logOtherFw = null; $('#seg').classList.add('hidden'); slot('Bbl', '', 'pas encore ajouté'); updateVersionHint(); });
 $('#xCli').addEventListener('click', clearCli);
 
-// ---------- Direct USB link to the flight controller (Web Serial, read only)
+// ---------- Direct USB link to the flight controller (Web Serial): reading the config and the log
 const usbBtn = $('#usbBtn'), usbHint = $('#usbHint');
 let usbBusy = false, usbQuietUntil = 0, usbCtl = null;
 const usbSay = (title, text, err) => { usbHint.innerHTML = `<b>${esc(title)}</b>${text ? ' ' + esc(text) : ''}`; usbHint.classList.toggle('err', !!err); };
 const usbBar = f => { const b = $('#usbBar'); b.classList.toggle('hidden', f == null); b.firstElementChild.style.width = Math.round((f || 0) * 100) + '%'; };
-const USB_IDLE = ['Branchez le drone, sans batterie.', 'La première fois, choisissez son port ; ensuite il est détecté dès que vous le branchez, et sa configuration et son log arrivent tout seuls. Lecture seule : rien n\'est modifié sur le drone.'];
+const USB_IDLE = ['Branchez le drone, sans batterie.', 'La première fois, choisissez son port ; ensuite il est détecté dès que vous le branchez, et sa configuration et son log arrivent tout seuls. Cette lecture ne modifie rien sur le drone.'];
 function usbInit() {
   // phones and tablets without Web Serial (iPhone, iPad, most Android browsers): hide the USB option, files only
   const touchOnly = matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches;
@@ -190,6 +191,8 @@ function usbInit() {
   usbSay(...USB_IDLE);
   USB.api().addEventListener('connect', e => {
     if (usbBusy || Date.now() < usbQuietUntil) return;
+    // An automatic import would wipe results that are still waiting to be injected
+    if (resultsShown() && !S.injected) { usbSay('Drone détecté.', 'Vos résultats sont conservés, vous pouvez les injecter. Pour lire un nouveau vol, cliquez sur « Connecter le drone en USB ».'); return; }
     usbSay('Drone détecté.', 'Attente de la fin du démarrage…');
     setTimeout(() => usbImport(e.target), 1500);
   });
@@ -208,6 +211,11 @@ usbBtn.addEventListener('click', async () => {
   usbImport(port);
 });
 $('#usbStop').addEventListener('click', () => { if (usbCtl) usbCtl.aborted = true; });
+const usbError = e => e.name === 'NetworkError' || e.name === 'InvalidStateError' ? 'Le port est déjà utilisé : fermez Betaflight Configurator (ou tout autre logiciel connecté au drone) puis réessayez.'
+  : e.code === 'noreply' ? 'Le contrôleur de vol ne répond pas. Branchez-le directement en USB, attendez la fin du démarrage, et vérifiez qu\'il est bien sous Betaflight.'
+  : e.code === 'closed' ? 'Le drone a été débranché.'
+  : e.code === 'cli' ? 'Le CLI du drone ne répond pas. Débranchez puis rebranchez-le.'
+  : (e.message || String(e));
 async function usbImport(port) {
   if (usbBusy) return; usbBusy = true; usbCtl = { aborted: false };
   usbBtn.disabled = true; $('#usbStop').classList.remove('hidden'); usbBar(0.02);
@@ -226,12 +234,7 @@ async function usbImport(port) {
     await addFiles(files, true);
   } catch (e) {
     console.error(e); usbBar(null);
-    const m = e.name === 'NetworkError' || e.name === 'InvalidStateError' ? 'Le port est déjà utilisé : fermez Betaflight Configurator (ou tout autre logiciel connecté au drone) puis réessayez.'
-      : e.code === 'noreply' ? 'Le contrôleur de vol ne répond pas. Branchez-le directement en USB, attendez la fin du démarrage, et vérifiez qu\'il est bien sous Betaflight.'
-      : e.code === 'closed' ? 'Le drone a été débranché pendant la lecture.'
-      : e.code === 'cli' ? 'Le CLI du drone ne répond pas. Débranchez puis rebranchez-le.'
-      : (e.message || String(e));
-    usbSay('Lecture du drone impossible.', m, true);
+    usbSay('Lecture du drone impossible.', usbError(e), true);
   } finally { usbBusy = false; usbBtn.disabled = false; $('#usbStop').classList.add('hidden'); }
 }
 usbInit();
@@ -292,6 +295,7 @@ async function doAnalysis(demo, scroll) {
     }
     S.parsed = S.cliTextUsed.trim() ? CLI.parse(S.cliTextUsed) : null;
     if (S.parsed && !Object.keys(S.parsed.master).length && !Object.keys(S.parsed.profiles).length) { S.parsed = null; warn.push('Le CLI ne contient aucun réglage lisible : il est ignoré.'); }
+    S.injected = false;
     S.profile = null; // back to the active profile of the new config
     S.dec = null; S.A = null;
     if (u8) {
@@ -737,20 +741,24 @@ function renderProfile(unknown) {
   const from = activeProfile(), to = targetProfile();
   const list = from > 2 ? [0, 1, 2, from] : [0, 1, 2]; // 2025.12+ has a 4th profile: offered only when it is the one in use
   $('#profSeg').innerHTML = list.map(n => `<button type="button" data-p="${n}" aria-pressed="${n === to}">Profil ${n + 1}</button>`).join('');
+  $('#profWarn').textContent = `Attention : le profil ${to + 1} sera écrasé par les réglages proposés.`;
   // only shown when the target holds settings the tool cannot reset
   const h = $('#profHint'); h.hidden = !unknown.length;
   h.textContent = unknown.length ? `À vérifier à la main dans le profil ${to + 1} : ${unknown.join(', ')}.` : '';
+}
+// Bring the chosen profile to the top of both CLI panes
+function showProfile() {
+  const pre = $('#preNew'), row = [...pre.children].find(d => d.textContent.trim() === `profile ${targetProfile()}`) || pre.querySelector('.add');
+  if (row) pre.scrollTop = $('#preCur').scrollTop = Math.max(0, row.offsetTop - pre.offsetTop - 12);
 }
 $('#profSeg').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   S.profile = +b.dataset.p; renderCompare();
   $(`#profSeg [data-p="${S.profile}"]`).focus({ preventScroll: true });
-  // show the profile that was just picked in both panes
-  const row = [...$('#preNew').children].find(d => d.textContent.trim() === `profile ${S.profile}`);
-  if (row) $('#preNew').scrollTop = $('#preCur').scrollTop = Math.max(0, row.offsetTop - $('#preNew').offsetTop - 12);
 });
 const CATS = [['PID', /^(p_|i_|d_|f_|d_min|d_max|simplified_(master|pi|i_|d_|feedforward|pitch|dmax))/], ['Filtres', /^(gyro_|dterm_|dyn_notch|dyn_lpf|rpm_|simplified_(gyro|dterm))/], ['Moteurs et ESC', /^(dshot|motor_|dyn_idle|idle_min_rpm|thrust|vbat_sag)/], ['Rates', /^(rates_type|roll_|pitch_|yaw_)/], ['Comportement', /./]];
 function renderCompare() {
+  injCancel(); // a pending confirmation no longer matches what is shown
   const { ch, changes, full, unknown } = buildFiles();
   renderProfile(unknown);
   const groups = CATS.map(([n]) => ({ n, rows: [] }));
@@ -766,10 +774,22 @@ function renderCompare() {
   // Side by side
   const curText = S.parsed ? S.cliTextUsed : '# Aucun CLI fourni : seuls les changements sont disponibles.\n';
   const newText = full || changes;
-  const lineHtml = (l, side, other) => {
+  // The CLI counts profiles from 0: the text stays as Betaflight needs it, with the 1-based name shown next to it (CSS, never copied).
+  // Profiles that do not receive the tune are dimmed.
+  const target = targetProfile();
+  const marks = (lines, side) => { let sec = null; return lines.map(l => {
+    const t = (l || '').trim(), m = /^(rate)?profile\s+(\d+)$/.exec(t);
+    if (/^#\s*(restore|save|master)/.test(t)) sec = null;
+    if (!m) return { dim: sec !== null && sec !== target };
+    const n = +m[2]; sec = m[1] ? null : n;
+    if (m[1]) return { label: `Rates ${n + 1}` };
+    return { dim: n !== target, label: `Profil ${n + 1}` + (side === 'new' ? n === target ? ' : reçoit les réglages' : ' : inchangé' : '') };
+  }); };
+  const lineHtml = (l, side, other, mark) => {
     const hit = /^\s*(set|profile)\s/.test(l) && (other == null || other.trim() !== l.trim());
     const cls = hit ? (side === 'cur' ? 'del' : 'add') : /^\s*#/.test(l) ? 'cm' : '';
-    return `<div${cls ? ` class="${cls}"` : ''}>${esc(l) || ' '}</div>`;
+    const all = [cls, mark.dim && 'dim'].filter(Boolean).join(' ');
+    return `<div${all ? ` class="${all}"` : ''}${mark.label ? ` data-label="${mark.label}"` : ''}>${esc(l) || ' '}</div>`;
   };
   // Align both files line by line (LCS on lines, with changed 'set' lines paired)
   const A1 = curText.replace(/\r/g, '').split('\n'), B1 = newText.split('\n'), rowsA = [], rowsB = [];
@@ -795,12 +815,96 @@ function renderCompare() {
     }
   }
   const blank = '<div class="gap"> </div>';
-  $('#preCur').innerHTML = rowsA.map((l, i) => l == null ? blank : lineHtml(l, 'cur', rowsB[i])).join('');
-  $('#preNew').innerHTML = rowsB.map((l, i) => l == null ? blank : lineHtml(l, 'new', rowsA[i])).join('');
-  const first = $('#preNew .add'); if (first) { $('#preNew').scrollTop = $('#preCur').scrollTop = Math.max(0, first.offsetTop - 60); }
+  const mA = marks(rowsA, 'cur'), mB = marks(rowsB, 'new');
+  $('#preCur').innerHTML = rowsA.map((l, i) => l == null ? blank : lineHtml(l, 'cur', rowsB[i], mA[i])).join('');
+  $('#preNew').innerHTML = rowsB.map((l, i) => l == null ? blank : lineHtml(l, 'new', rowsA[i], mB[i])).join('');
+  showProfile();
   $('#dlFull').disabled = !full; $('#dlFull').title = full ? '' : 'Ajoutez votre CLI pour obtenir le fichier complet';
   S.files = { changes, full };
 }
+
+// ---------- Direct injection into the drone (USB, through its CLI)
+const injBtn = $('#inject');
+let injPending = null; // { session, commands, target }: drone read, waiting for the pilot's confirmation
+let injBackup = null;  // { name, data }: the drone's configuration before the injection
+const injSay = (title, text, err) => { const h = $('#injHint'); h.innerHTML = `<b>${esc(title)}</b>${text ? ' ' + esc(text) : ''}`; h.classList.toggle('err', !!err); $('#injBox').classList.remove('hidden'); };
+const injBar = f => { const b = $('#injBar'); b.classList.toggle('hidden', f == null); b.firstElementChild.style.width = Math.round((f || 0) * 100) + '%'; };
+const injAsk = on => { $('#injGo').classList.toggle('hidden', !on); $('#injNo').classList.toggle('hidden', !on); };
+const injEnd = () => { injPending = null; usbBusy = false; injBtn.disabled = usbBtn.disabled = false; usbQuietUntil = Date.now() + 20000; injAsk(false); injBar(null); };
+const injProgress = (t, f) => { injSay(t, 'Le drone doit rester branché.'); injBar(f); };
+async function injCancel(say) {
+  const p = injPending; if (!p) return;
+  injPending = null; injAsk(false);
+  injSay('Injection annulée.', 'Rien n\'a été modifié sur le drone.' + (say || ''));
+  await p.session.cancel(); injEnd();
+}
+function injInit() {
+  if (USB.present() && USB.allowed()) return;
+  injBtn.disabled = true; injBtn.classList.add('off');
+  injSay('Injection directe indisponible ici.', USB.present() ? 'Cette vue interdit l\'accès USB. Ouvrez tunetachevre.fr dans Chrome ou Edge.' : 'Elle fonctionne dans Chrome ou Edge sur ordinateur, et dans Chrome sur Android. Vous pouvez toujours télécharger le CLI.', true);
+}
+// What to write, computed on the configuration just read from the drone. Throws when it is not the drone (or firmware) of the analysis.
+function injPlan(text) {
+  const live = CLI.parse(text), known = S.parsed, stop = m => Object.assign(new Error(m), { code: 'plan' });
+  const id = p => (/^mcu_id\s+(\S+)/m.exec(p.lines.join('\n')) || [])[1];
+  if (!live.version) throw stop('Sa version de Betaflight est illisible.');
+  if (CLI.versionNear(live.version).id !== S.v) throw stop(`Il est sous Betaflight ${live.version}, mais les réglages ont été calculés pour ${CLI.VERSIONS.find(v => v.id === S.v).label}. Relisez ce drone puis relancez l'analyse.`);
+  if (known && id(known) && id(live) && id(known) !== id(live)) throw stop('Ce n\'est pas le drone de l\'analyse. Branchez le bon drone, ou relisez celui-ci puis relancez l\'analyse.');
+  // The profile and rates that were analysed, even if the pilot has switched profile since
+  const p = { ...live, activeProfile: known ? known.activeProfile : live.activeProfile, activeRate: known ? known.activeRate : live.activeRate };
+  const t = CLI.retarget(activeChanges(), p, S.v, CLI.effective(p, S.v), targetProfile());
+  return { craft: live.craft, commands: CLI.commands(t.changes, t.p, S.v) };
+}
+injBtn.addEventListener('click', async () => {
+  if (usbBusy) { injSay('Le drone est déjà en cours de lecture.', 'Attendez la fin puis réessayez.', true); return; }
+  if (!S.files) return;
+  usbBusy = true; injBtn.disabled = usbBtn.disabled = true; // the profile buttons stay usable: they cancel the confirmation
+  let session = null, port;
+  try {
+    const known = (await USB.api().getPorts()).filter(p => p.connected !== false);
+    port = known.length === 1 ? known[0] : await USB.api().requestPort();
+  } catch (e) {
+    injEnd(); usbQuietUntil = 0;
+    if (e.name !== 'NotFoundError') injSay('Connexion impossible.', e.message, true); // NotFoundError: chooser closed
+    return;
+  }
+  try {
+    injSay('Connexion au drone…', '');
+    const files = S.files;
+    session = await USB.openInjection(port, { progress: injProgress });
+    if (S.files !== files || !resultsShown()) throw Object.assign(new Error('Les réglages affichés ont changé pendant la lecture. Recommencez.'), { code: 'plan' });
+    const plan = injPlan(session.cli), n = plan.commands.filter(c => c.startsWith('set ')).length, target = targetProfile() + 1;
+    if (!n) throw Object.assign(new Error('Aucun réglage à changer.'), { code: 'plan' });
+    const d = new Date(), p2 = x => String(x).padStart(2, '0');
+    injBackup = { name: `sauvegarde_${(plan.craft || 'drone').replace(/[^\w-]+/g, '_')}_${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}_${p2(d.getHours())}${p2(d.getMinutes())}.txt`, data: session.cli };
+    save(injBackup.name, injBackup.data, $('#injBakSt')); $('#injBak').classList.remove('hidden');
+    injPending = { session, commands: plan.commands, target }; const mine = injPending;
+    session.closed.then(() => { if (injPending === mine) { injEnd(); injSay('Le drone a été débranché.', 'Rien n\'a été modifié.', true); } });
+    injBar(null); injAsk(true);
+    injSay(`Drone${plan.craft ? ` « ${plan.craft} »` : ''} prêt.`, `${n} réglage${n > 1 ? 's' : ''} à écrire, le profil ${target} sera écrasé. Vérifiez que la sauvegarde ci-dessous est bien dans vos téléchargements, et retirez les hélices.`);
+    $('#injGo').focus({ preventScroll: true });
+  } catch (e) {
+    console.error(e); if (session) await session.cancel();
+    injEnd(); injSay('Injection impossible.', `${usbError(e)} Rien n'a été modifié.`, true);
+  }
+});
+$('#injNo').addEventListener('click', () => injCancel());
+$('#injGo').addEventListener('click', async () => {
+  const p = injPending; if (!p) return;
+  injPending = null; injAsk(false);
+  try {
+    await p.session.write(p.commands);
+    S.injected = true; injEnd();
+    injSay('Chèvre injectée !', `Le drone a accepté et enregistré tous les réglages dans le profil ${p.target}. Il redémarre. Faites un vol court, puis vérifiez la température des moteurs.`);
+  } catch (e) {
+    console.error(e); injEnd();
+    if (e.code === 'unsure') injSay('Enregistrement non confirmé.', 'Le drone n\'a pas répondu après l\'ordre d\'enregistrer. Rebranchez-le et relisez sa configuration avant de voler.', true);
+    else if (e.code === 'refused') injSay('Le drone a refusé un réglage.', `Commande refusée : ${e.command}. Rien n'a été enregistré, le drone garde sa configuration d'avant. Vous pouvez décocher la recommandation concernée puis réessayer.`, true);
+    else injSay('Injection interrompue.', `${usbError(e)} Rien n'a été enregistré, le drone garde sa configuration d'avant.`, true);
+  }
+});
+$('#injBakBtn').addEventListener('click', () => injBackup && save(injBackup.name, injBackup.data, $('#injBakSt')));
+injInit();
 let dlPromise = null;
 const getDl = () => dlPromise || (dlPromise = (window.claude?.use ? window.claude.use('downloads') : Promise.resolve(null)).catch(() => null));
 async function save(name, data, stEl) {

@@ -1,6 +1,7 @@
 // Direct USB link to a Betaflight flight controller (Web Serial).
-// Reads only: MSP v2 (blackbox config, dataflash summary and content), then CLI "diff all", then "exit"
+// readBoard reads only: MSP v2 (blackbox config, dataflash summary and content), then CLI "diff all", then "exit"
 // (leaves the CLI and reboots the board, like Betaflight Configurator; nothing is saved or changed).
+// openInjection writes settings through the CLI, and saves only if the board accepted every one of them.
 const USB = (() => {
   const MSP = { API_VERSION: 1, FC_VARIANT: 2, DATAFLASH_SUMMARY: 70, DATAFLASH_READ: 71, SDCARD_SUMMARY: 79, BLACKBOX_CONFIG: 80 };
   // Web Serial on computers. On Android, Web Serial only lists wired ports from Android 17 on, so there
@@ -142,16 +143,92 @@ const USB = (() => {
   }
   const u32 = (d, o) => (d[o] | (d[o + 1] << 8) | (d[o + 2] << 16) | (d[o + 3] << 24)) >>> 0;
 
+  const fail = (code, msg, more) => Object.assign(new Error(msg), { code }, more);
+  // First contact; returns the firmware family ("BTFL") or null
+  async function hello(L) {
+    // The board may still be booting: retry the first request for a few seconds
+    let api = null;
+    for (let t = 0; t < 8 && !api; t++) { try { api = await L.msp(MSP.API_VERSION, [], 700); } catch (e) { if (e.code === 'closed') throw e; await sleep(300); } }
+    if (!api) throw fail('noreply', 'le contrôleur de vol ne répond pas');
+    try { const v = await L.msp(MSP.FC_VARIANT); return new TextDecoder().decode(v.slice(0, 4)); } catch { return null; }
+  }
+  async function enterCli(L) {
+    L.buf = new Uint8Array(0);
+    await L.write('#');
+    const hi = await L.readText(t => /\n# ?$/.test(t) || /CLI/i.test(t) && /# ?$/.test(t), 3000);
+    if (!/# ?$/.test(hi.trimEnd() + ' ') && !/CLI/i.test(hi)) throw fail('cli', 'le CLI ne répond pas');
+    await sleep(100); L.buf = new Uint8Array(0);
+  }
+  const PROMPT = /\r?\n# ?$/;
+  async function diffAll(L) {
+    await L.write('diff all\r\n');
+    const txt = await L.readText(t => PROMPT.test(t) && t.length > 40, 20000);
+    if (!PROMPT.test(txt)) throw fail(L.closed ? 'closed' : 'cli', 'lecture du CLI incomplète');
+    return txt.replace(/\r/g, '').replace(/^diff all\n/, '').replace(/\n# ?$/, '\n');
+  }
+  // Did the board accept this command? ("p_roll set to 50", "profile 1" printed back after the echo)
+  function accepted(cmd, out) {
+    if (/###\s*ERROR|UNKNOWN COMMAND|INVALID/i.test(out)) return false;
+    const set = /^set\s+(\S+)\s*=/.exec(cmd);
+    if (set) return out.includes(`${set[1]} set to `);
+    return out.split(cmd).length > 2;
+  }
+  // Opens the board's CLI and reads its current configuration. The board then waits for either
+  // write(commands): sends "set", "profile" and "rateprofile" lines one by one, then "save" (reboots). At the first
+  //   refusal it leaves the CLI without saving, which drops everything sent before.
+  // cancel(): leaves the CLI without saving (reboots).
+  async function openInjection(port, { progress = () => { } } = {}) {
+    const L = new Link(port);
+    await L.open();
+    const leave = async () => { try { if (!L.closed) { await L.write('exit\r\n'); await sleep(150); } } catch { } await L.close(); };
+    let inCli = false;
+    try {
+      const fw = await hello(L);
+      if (fw !== 'BTFL') throw fail('firmware', `Firmware ${fw || 'inconnu'}, pas Betaflight.`);
+      progress('Lecture de la configuration actuelle…', null);
+      inCli = true;
+      await enterCli(L);
+      const cli = await diffAll(L);
+      return {
+        cli, closed: L.loop, cancel: leave,
+        async write(commands) {
+          let saving = false;
+          try {
+            for (let i = 0; i < commands.length; i++) {
+              const cmd = commands[i];
+              progress(`Injection : ${i + 1} / ${commands.length}`, i / commands.length);
+              L.buf = new Uint8Array(0);
+              await L.write(cmd + '\n');
+              const out = await L.readText(t => PROMPT.test(t), 3000, 25);
+              if (L.closed) throw fail('closed', 'port fermé');
+              if (!PROMPT.test(out)) throw fail('cli', 'le CLI ne répond pas');
+              if (!accepted(cmd, out)) throw fail('refused', cmd, { command: cmd });
+            }
+            progress('Enregistrement dans le drone…', 1);
+            L.buf = new Uint8Array(0);
+            saving = true;
+            await L.write('save\n');
+            const out = await L.readText(t => /\bsaving\b|ERROR/i.test(t), 10000, 50);
+            if (/ERROR/i.test(out)) { saving = false; throw fail('refused', 'save', { command: 'save' }); }
+            if (!/\bsaving\b/i.test(out)) throw fail('unsure', 'enregistrement non confirmé');
+            await L.close();
+          } catch (e) {
+            if (saving) { await L.close(); throw e.code === 'unsure' ? e : fail('unsure', 'enregistrement non confirmé'); }
+            const closed = L.closed;
+            await leave();
+            throw closed ? fail('closed', 'port fermé') : e;
+          }
+        }
+      };
+    } catch (e) { if (inCli) await leave(); else await L.close(); throw e; }
+  }
+
   // Everything Tune ta chèvre needs from the board. progress(text, fraction); signal.aborted stops the flash download.
   async function readBoard(port, { progress = () => { }, signal = {} } = {}) {
     const L = new Link(port); const res = { cli: null, log: null, logNote: null, fw: null };
     await L.open();
     try {
-      // The board may still be booting: retry the first request for a few seconds
-      let api = null;
-      for (let t = 0; t < 8 && !api; t++) { try { api = await L.msp(MSP.API_VERSION, [], 700); } catch (e) { if (e.code === 'closed') throw e; await sleep(300); } }
-      if (!api) throw Object.assign(new Error('le contrôleur de vol ne répond pas'), { code: 'noreply' });
-      try { const v = await L.msp(MSP.FC_VARIANT); res.fw = new TextDecoder().decode(v.slice(0, 4)); } catch { }
+      res.fw = await hello(L);
       if (res.fw && res.fw !== 'BTFL') res.logNote = `firmware ${res.fw}, pas Betaflight`;
       // Where does the blackbox go?
       let device = null;
@@ -190,20 +267,13 @@ const USB = (() => {
       else if (device === 0) res.logNote = 'le Blackbox est désactivé sur ce drone';
       // CLI: enter, diff all, exit (reboots without saving)
       progress('Lecture de la configuration (diff all)…', null);
-      L.buf = new Uint8Array(0);
-      await L.write('#');
-      const hello = await L.readText(t => /\n# ?$/.test(t) || /CLI/i.test(t) && /# ?$/.test(t), 3000);
-      if (!/# ?$/.test(hello.trimEnd() + ' ') && !/CLI/i.test(hello)) throw Object.assign(new Error('le CLI ne répond pas'), { code: 'cli' });
-      await sleep(100); L.buf = new Uint8Array(0);
-      await L.write('diff all\r\n');
-      let txt = await L.readText(t => /\r?\n# ?$/.test(t) && t.length > 40, 20000);
-      txt = txt.replace(/\r/g, '').replace(/^diff all\n/, '').replace(/\n# ?$/, '\n');
-      res.cli = txt;
+      await enterCli(L);
+      res.cli = await diffAll(L);
       await L.write('exit\r\n');
       await sleep(150);
     } finally { await L.close(); }
     return res;
   }
-  return { present, allowed, api, viaUsb, readBoard, mspFrame, crc8 };
+  return { present, allowed, api, viaUsb, readBoard, openInjection, mspFrame, crc8 };
 })();
 if (typeof module !== 'undefined') module.exports = USB;

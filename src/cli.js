@@ -266,6 +266,13 @@ const CLI = (() => {
     return L.join('\n') + '\n';
   }
 
+  // The same change list as bare commands, for a direct injection. Always selects the PID profile, so the drone ends on it.
+  function commands(changes, p, v) {
+    const by = { master: [], profile: [], rate: [] };
+    for (const c of changes) by[c.sec || section(c.key, v)].push(`set ${c.key} = ${c.to}`);
+    return [...by.master, `profile ${p.activeProfile}`, ...by.profile, ...(by.rate.length ? [`rateprofile ${p.activeRate}`, ...by.rate] : [])];
+  }
+
   // Where to add lines at the end of a file: before "batch end" or "save", since nothing after "save" is read
   const endOf = lines => { const at = lines.findIndex(l => /^(batch end|save)\s*$/.test(l.trim())); return at < 0 ? lines.length : at; };
   // Apply changes to the user's original file, keeping everything else intact
@@ -334,6 +341,6 @@ const CLI = (() => {
     return out.join('\n') + '\n';
   }
 
-  return { VERSIONS, ORDER, ge, isNew, isLegacy, hasSimplified, hasActual, cliName, range, adapt, defaults, dKeys, dmaxSlider, parse, versionId, versionNear, effective, section, retarget, changesText, applyToFile };
+  return { VERSIONS, ORDER, ge, isNew, isLegacy, hasSimplified, hasActual, cliName, range, adapt, defaults, dKeys, dmaxSlider, parse, versionId, versionNear, effective, section, retarget, changesText, commands, applyToFile };
 })();
 if (typeof module !== 'undefined') module.exports = CLI;
